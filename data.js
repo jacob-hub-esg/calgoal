@@ -541,3 +541,51 @@ const SKILLS = [
     about: "A one-leg squat holding the back foot behind you, knee to the floor.",
     req: [["bss", 2, 10], ["sissy", 3, 8]] }
 ];
+
+// Library groups, shown when browsing "Add an exercise". Every exercise appears in exactly one group.
+const GROUPS = [
+  { key: "core", label: "Abs and core", ids: ["plank", "hollow", "k-side-plank", "l-sit", "pike-lifts", "hanging-leg-raise", "k-dragon-flag", "k-rotation"] },
+  { key: "back", label: "Back", ids: ["pull-ups", "chin-ups", "rows", "scap-pull", "back-bridge", "k-arch-hold", "k-face-pull", "k-rope-climb"] },
+  { key: "chest", label: "Chest and shoulders", ids: ["push-ups", "dips", "pike-pu", "scap-push", "k-explosive-push", "k-ring-flye"] },
+  { key: "arms", label: "Arms and grip", ids: ["tricep-ext", "k-bicep-curl", "k-grip"] },
+  { key: "legs", label: "Legs and glutes", ids: ["jump-squats", "bss", "calf-raises", "sissy", "horse-stance", "k-squat", "k-lunge", "k-hip-thrust", "k-pistol", "k-cossack", "k-step-up", "k-sl-deadlift", "k-nordic", "k-wall-sit", "k-skater", "k-reverse-nordic", "k-tibialis"] },
+  { key: "skills", label: "Skills", ids: ["k-handstand", "frog-stance", "k-elbow-lever", "k-planche", "k-muscle-up", "k-front-lever", "k-back-lever", "k-human-flag"] },
+  { key: "full", label: "Full body and conditioning", ids: ["k-burpee", "k-mountain-climber", "k-bear-crawl"] }
+];
+
+// Equipment an exercise needs beyond the floor (a chair, a step or a wall count as floor).
+const NEEDS = {
+  bar: ["pull-ups", "chin-ups", "scap-pull", "rows", "hanging-leg-raise", "tricep-ext", "k-muscle-up", "k-front-lever", "k-back-lever", "k-grip"],
+  dips: ["dips"], rings: ["k-ring-flye", "k-bicep-curl"], band: ["k-face-pull"], pole: ["k-human-flag"], rope: ["k-rope-climb"]
+};
+const NEED_LABEL = { bar: "a pull-up bar", dips: "dip bars", rings: "gymnastic rings", band: "a resistance band", pole: "a vertical pole", rope: "a climbing rope" };
+// What each answer to "What can you train with?" includes.
+const KITS = {
+  floor: { label: "Just the floor", text: "At home, with no equipment. A chair and a wall are fine.", has: [] },
+  bar: { label: "A pull-up bar", text: "A bar at home, in a doorway or at a park.", has: ["bar"] },
+  park: { label: "A bar and dip bars", text: "A calisthenics park or a gym.", has: ["bar", "dips", "pole"] }
+};
+
+// The plan for someone new: fewer exercises a day. If equipment rules some out, FILL tops the day up to at least four.
+const STARTER = {
+  push: ["push-ups", "pike-pu", "dips", "scap-push", "hollow"],
+  pull: ["pull-ups", "rows", "scap-pull", "hanging-leg-raise", "plank"],
+  legs: ["jump-squats", "bss", "calf-raises", "horse-stance", "k-hip-thrust"]
+};
+const FILL = {
+  push: ["frog-stance", "back-bridge", "plank"],
+  pull: ["k-arch-hold", "back-bridge", "k-side-plank", "hollow"],
+  legs: ["k-squat", "sissy", "l-sit"]
+};
+
+// Starting points for a new training day. The first five that suit the person's equipment are ticked.
+const TEMPLATES = [
+  { key: "core", label: "Abs and core", day: "Abs", ids: ["hollow", "plank", "k-side-plank", "l-sit", "k-dragon-flag", "hanging-leg-raise", "pike-lifts", "k-rotation"] },
+  { key: "back", label: "Back", day: "Back", ids: ["pull-ups", "rows", "chin-ups", "scap-pull", "k-arch-hold", "back-bridge", "k-face-pull"] },
+  { key: "chest", label: "Chest and shoulders", day: "Chest", ids: ["push-ups", "dips", "pike-pu", "k-explosive-push", "scap-push", "k-ring-flye"] },
+  { key: "arms", label: "Arms", day: "Arms", ids: ["chin-ups", "dips", "tricep-ext", "k-bicep-curl", "push-ups", "k-grip"] },
+  { key: "legs", label: "Legs and glutes", day: "Lower body", ids: ["k-squat", "k-lunge", "k-hip-thrust", "k-sl-deadlift", "k-pistol", "k-nordic", "k-cossack", "k-wall-sit"] },
+  { key: "skills", label: "Skills", day: "Skills", ids: ["k-handstand", "l-sit", "frog-stance", "k-elbow-lever", "k-muscle-up", "k-front-lever", "k-planche", "k-back-lever"] },
+  { key: "full", label: "Full body", day: "Full body", ids: ["k-squat", "push-ups", "rows", "k-burpee", "plank", "k-mountain-climber", "k-bear-crawl", "k-lunge"] },
+  { key: "empty", label: "Empty", day: "", ids: [] }
+];

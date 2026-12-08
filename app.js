@@ -41,10 +41,11 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 // names / targets: the person's own names and targets, laid over the built-in ones
 // logs:    sessions per exercise                  ups:    history of level changes
 // skillsSeen: unlocked skills already shown on the Skills screen
+// kit / exp: answers from setup (equipment, experience), used to pick exercises and starting levels
 function blankState() {
   const plan = {};
   for (const d of DEFAULT_DAYS) plan[d.key] = DAYS[d.key].list.slice();
-  return { setup: false, days: DEFAULT_DAYS.map(d => ({ key: d.key, label: d.label })), plan, levels: {}, custom: {}, names: {}, targets: {}, logs: {}, ups: [], backupAt: "", snooze: "", skillsSeen: [] };
+  return { setup: false, days: DEFAULT_DAYS.map(d => ({ key: d.key, label: d.label })), plan, levels: {}, custom: {}, names: {}, targets: {}, logs: {}, ups: [], backupAt: "", snooze: "", skillsSeen: [], kit: "", exp: "" };
 }
 let state = blankState();
 let exCache = new Map();
@@ -121,6 +122,8 @@ function normalizeState(raw) {
   }
   if (isDate(raw.backupAt)) s.backupAt = raw.backupAt;
   if (isDate(raw.snooze)) s.snooze = raw.snooze;
+  if (KITS[raw.kit]) s.kit = raw.kit;
+  if (["new", "some", "lots"].includes(raw.exp)) s.exp = raw.exp;
   if (Array.isArray(raw.skillsSeen)) s.skillsSeen = uniq(raw.skillsSeen.map(String)).filter(id => SKILLS.some(k => k.id === id));
   return s;
 }
@@ -213,6 +216,18 @@ function setLevel(id, n) {
   state.ups = state.ups.concat({ d: today(), id, from, to: n }).slice(-100);
   persist();
 }
+
+// ---------- equipment and starting levels ----------
+function needOf(id) { for (const [k, ids] of Object.entries(NEEDS)) if (ids.includes(id)) return k; return ""; }
+// No answer saved (people who set up before this question existed): assume a park, so nothing is hidden.
+function kitHas(kit) { return (KITS[kit] || KITS.park).has; }
+function fits(id, kit) { const n = needOf(id); return !n || kitHas(kit).includes(n); }
+function needNote(id, kit) { return fits(id, kit) ? "" : "Needs " + NEED_LABEL[needOf(id)]; }
+function levelFor(id, exp) { const e = baseEx(id); return exp === "new" ? 0 : exp === "lots" ? Math.min(e.start + 1, e.steps.length - 1) : e.start; }
+// The level an exercise starts at when it's added: the one it already has, or one that matches the setup answer.
+function startLevel(id) { return Number.isInteger(state.levels[id]) ? lvl(id) : levelFor(id, state.exp || "some"); }
+// A list to choose from: every id listed, the first `max` that suit the equipment ticked.
+function pickFrom(ids, kit, max) { const on = new Set(); for (const id of ids) if (on.size < max && fits(id, kit)) on.add(id); return { order: ids.slice(), on }; }
 
 // Every name the search knows: plan exercises and their steps first, then other names, then ready-made ladders.
 function buildIndex() {
@@ -357,7 +372,8 @@ function renderTabs() {
   const nav = document.querySelector(".tabs");
   nav.classList.toggle("many", state.days.length > 3);
   nav.style.setProperty("--n", state.days.length);
-  nav.innerHTML = state.days.map(d => `<button class="tab" data-day="${d.key}" aria-current="${d.key === currentDay}">${esc(d.label)}</button>`).join("");
+  nav.innerHTML = state.days.map(d => `<button class="tab" data-day="${d.key}" aria-current="${d.key === currentDay}">${esc(d.label)}</button>`).join("")
+    + (state.days.length < MAX_DAYS ? `<button class="tab addtab" data-newday aria-label="Add a training day" title="Add a training day">+</button>` : "");
 }
 function setDay(d) {
   if (!state.plan[d]) d = dayKeys()[0];
@@ -386,22 +402,23 @@ function renderDay(d) {
   app.innerHTML = `
     <div class="dayhead">
       <h1>${dayHeading(dayLabel(d))}</h1>
-      <p>${list.length ? `${plural(list.length, "exercise")} in your order.${done ? ` ${done} done today.` : ""}` : "No exercises on this day yet. Add one below."}</p>
+      <p>${list.length ? `${plural(list.length, "exercise")} in your order.${done ? ` ${done} done today.` : ""}` : "No exercises on this day yet. Add one below, or browse the library."}</p>
     </div>
     ${needsBackup() ? `<div class="remind"><span><b>Back up your progress.</b> It's stored only on this phone${state.backupAt ? `, and your last backup was ${fmtAgo(state.backupAt)}` : " and hasn't been backed up yet"}.</span>
       <div class="btns"><button class="btn primary" data-backup>Back up now</button><button class="btn ghost" data-snooze>Later</button></div></div>` : ""}
+    ${list.length && !Object.keys(state.logs).length ? `<div class="tip"><b>First workout?</b> Warm up for 5 minutes first. Rest 1–2 minutes between sets, and end a set when your form starts to break. Train about 3 days a week, with a rest day in between.</div>` : ""}
     ${list.length ? `<button class="btn primary big wide" data-workout>${!done ? "Start workout" : done === list.length ? "All done today. Review workout" : `Continue workout (${done} of ${list.length} done)`}</button>` : ""}
     <div>
       <ol class="list">
         ${list.map((id, i) => {
           const e = getEx(id), c = lvl(id), s = e.steps[c], logs = stepLogs(id, c), last = logs[logs.length - 1];
           const tg = parseTarget(s[1]), u = tg && tg.unit === "s" ? "s" : "";
-          const lastTxt = !last ? "Not logged at this level yet" : last.d === today() ? `<b class="today">✓ Today:</b> ${last.sets.join(" · ")}${u}` : `Last: ${last.sets.join(" · ")}${u}, ${fmtAgo(last.d)}`;
+          const lastTxt = !last ? (state.logs[id] && state.logs[id].length ? "Not logged at this level yet" : "") : last.d === today() ? `<b class="today">✓ Today:</b> ${last.sets.join(" · ")}${u}` : `Last: ${last.sets.join(" · ")}${u}, ${fmtAgo(last.d)}`;
           return `<li><button class="row" data-go="${esc(id)}">
             <span class="n">${i + 1}</span>
             <span class="txt"><span class="name">${esc(e.name)}${isAdded(id) ? "<small>Added</small>" : ""}</span>
             <span class="lvl"><strong>${esc(s[0])}</strong>${s[1] ? ` · ${esc(s[1])}` : ""}</span>
-            <span class="last">${lastTxt}${isReady(id) ? `<span class="ready-pill">Ready to move up</span>` : ""}</span></span>
+            ${lastTxt || isReady(id) ? `<span class="last">${lastTxt}${isReady(id) ? `<span class="ready-pill">Ready to move up</span>` : ""}</span>` : ""}</span>
             ${meter(id)}
           </button></li>`;
         }).join("")}
@@ -828,7 +845,9 @@ function renderSkills() {
     <button class="back" data-back>← ${esc(dayName(currentDay))}</button>
     <div class="exhead"><h1>Skills</h1></div>
     <p class="lead">Skills you can start once the basics are strong enough. A requirement counts when you log that amount in one set, on that step or a harder one.</p>
-    <p class="note">${count("open")} unlocked · ${count("close")} getting close · ${count("locked")} locked · ${count("training")} in your plan. The amounts are guidelines, so trust how your joints feel too.</p>
+    <p class="note">${count("open") || count("close") || count("training")
+      ? `${count("open")} unlocked · ${count("close")} getting close · ${count("locked")} locked · ${count("training")} in your plan.`
+      : "Nothing is unlocked yet, which is normal at the start. Think of this as your roadmap: each card shows what to build first, and Calgoal tells you the moment one unlocks."} The amounts are guidelines, so trust how your joints feel too.</p>
     ${groups.map(([k, title, text]) => {
       const list = all.filter(x => x.st.kind === k).sort((a, b) => b.st.p - a.st.p);
       return list.length ? `<section class="sect"><h2>${title}</h2><p>${text}</p><div class="skills">${list.map(x => skillCardHTML(x.sk, x.st)).join("")}</div></section>` : "";
@@ -844,12 +863,12 @@ let add = null;
 
 function renderAdd() {
   setDay(currentDay);
-  add = { query: "", days: new Set([currentDay]), phase: "idle", match: null, result: null, resultId: null, resultStart: 0, active: -1, opts: [], manualText: "", msg: "" };
+  add = { fromLib: false, query: "", days: new Set([currentDay]), phase: "idle", match: null, result: null, resultId: null, resultStart: 0, active: -1, opts: [], manualText: "", msg: "" };
   app.innerHTML = `
     <button class="back" data-back>← ${esc(dayName(currentDay))}</button>
     <div class="exhead"><h1>Add an exercise</h1></div>
     <div class="field">
-      <label for="q">Exercise name</label>
+      <label for="q">Search, or browse the library below</label>
       <div class="combo">
         <input id="q" type="text" autocomplete="off" autocapitalize="sentences" spellcheck="false" placeholder="Start typing, e.g. front lever"
           role="combobox" aria-expanded="false" aria-controls="sugg" aria-autocomplete="list" enterkeyhint="search">
@@ -875,7 +894,6 @@ function renderAdd() {
     renderAddBody();
   }));
   renderAddBody();
-  q.focus();
 }
 
 function optLabel(o) {
@@ -987,7 +1005,7 @@ function renderAddBody() {
     const newDays = dayKeys().filter(d => add.days.has(d) && !inDays.includes(d));
     const isStep = m.step >= 0 && norm(e.steps[m.step][0]) !== norm(e.name);
     const where = esc(withDay(joinDays(inDays)));
-    html = `<p class="note">${isStep
+    html = `${add.fromLib ? `<button class="linkbtn tap" data-libback>← Back to the library</button>` : ""}<p class="note">${isStep
         ? `<b>${esc(e.steps[m.step][0])}</b> is step ${m.step + 1} of your <b>${esc(e.name)}</b> ladder (${where}).`
         : `<b>${esc(e.name)}</b> is already in your plan on ${where}.`}</p>
       <div class="btns">
@@ -996,8 +1014,9 @@ function renderAddBody() {
         <button class="btn ghost" data-go="${esc(m.id)}">Open ${esc(e.name)}</button></div>`;
   } else if (add.phase === "result" && add.result) {
     const r = add.result;
-    html = `<div class="card">
-        <div>${r.focus ? `<p class="eyebrow">${esc(r.focus)}</p>` : ""}<h2>${esc(r.name)}</h2></div>
+    const need = needNote(add.resultId, state.kit);
+    html = `${add.fromLib ? `<button class="linkbtn tap" data-libback>← Back to the library</button>` : ""}<div class="card">
+        <div>${r.focus ? `<p class="eyebrow">${esc(r.focus)}</p>` : ""}<h2>${esc(r.name)}</h2>${need ? `<p class="note">${esc(need)}.</p>` : ""}</div>
         ${demoHTML(add.resultId, add.resultStart, "card-demo")}
         ${ladderHTML(r, add.resultStart, false)}
         ${relatedHTML(r, null, false) ? `<div><p class="eyebrow" style="margin-bottom:8px">Related</p>${relatedHTML(r, null, false)}</div>` : ""}
@@ -1011,6 +1030,8 @@ function renderAddBody() {
         <textarea id="manual" rows="6" placeholder="Knee push-up - 3 × 12&#10;Push-up - 3 × 10&#10;Archer push-up - 3 × 6 per side">${esc(add.manualText)}</textarea></div>
       <div class="btns"><button class="btn primary" data-savemanual ${noDays || !name ? "disabled" : ""}>${!name ? "Type a name first" : noDays ? "Choose a day" : `Add to ${chosen}`}</button></div>
       <p class="note">Add a target to each step, like "3 × 10" or "3 × 30s", so Calgoal can tell you when to move up.</p>`;
+  } else if (!name) {
+    html = libraryHTML();
   } else {
     html = `<div class="btns"><button class="btn primary" data-find ${!name ? "disabled" : ""}>Find progression</button>
       <button class="linkbtn tap" data-manual>Write the steps myself</button></div>
@@ -1020,6 +1041,24 @@ function renderAddBody() {
   mountDemos(box);
   const ta = document.getElementById("manual");
   if (ta) ta.addEventListener("input", () => { add.manualText = ta.value; });
+}
+
+// Every exercise, grouped by body part.
+function libraryHTML() {
+  const own = Object.keys(state.custom);
+  const groups = GROUPS.concat(own.length ? [{ key: "own", label: "Your own", ids: own }] : []);
+  return `<div class="lib">
+    ${groups.map(g => {
+      const ids = g.ids.filter(id => getEx(id));
+      return `<details class="lib-group"${add.libOpen === g.key ? " open" : ""} data-group="${g.key}"><summary><span>${esc(g.label)}</span><small>${ids.length}</small></summary>
+        <ul>${ids.map(id => {
+          const e = getEx(id), where = daysOf(id), note = needNote(id, state.kit);
+          return `<li><button class="lib-item" data-lib="${esc(id)}"><span>${esc(e.name)}</span>
+            <small>${where.length ? `<b>On ${esc(where.map(dayLabel).join(", "))}</b>` : note ? esc(note) : esc(e.focus || "")}</small></button></li>`;
+        }).join("")}</ul></details>`;
+    }).join("")}
+    <button class="linkbtn tap" data-manual>Or write the steps of your own exercise</button>
+  </div>`;
 }
 
 function addToDays(id, start) {
@@ -1036,6 +1075,34 @@ function parseManual(text) {
     const m = l.split(/\s+[-–—|]\s+/);
     return [str(m[0], 70), str(m.slice(1).join(" - "), 40), ""];
   }).filter(s => s[0]);
+}
+
+// ---------- add a training day ----------
+let nd = null;
+function renderNewDay() {
+  if (state.days.length >= MAX_DAYS) { location.replace("#" + currentDay); return; }
+  setDay(currentDay);
+  let n = 4; while (state.plan["d" + n]) n++;
+  paint("d" + n);
+  if (!nd) nd = { tpl: null, name: "", touched: false, order: [], on: new Set() };
+  const kit = state.kit;
+  const count = t => t.ids.length ? plural(pickFrom(t.ids, kit, 5).on.size, "exercise") : "Fill it yourself";
+  app.innerHTML = `
+    <button class="back" data-back>← ${esc(dayName(currentDay))}</button>
+    <div class="exhead"><h1>Add a training day</h1></div>
+    <p class="lead">Pick a starting point. You can change the exercises before you save, and any time after.</p>
+    <div class="tplgrid">${TEMPLATES.map(t => `<button class="choice" data-tpl="${t.key}" aria-pressed="${nd.tpl === t.key}"><b>${esc(t.label)}</b><span>${count(t)}</span></button>`).join("")}</div>
+    ${nd.tpl ? `<div class="nd-form" id="nd-form">
+      <div class="field"><label for="nd-name">Name of the day</label><input id="nd-name" class="textin" type="text" maxlength="16" value="${esc(nd.name)}" autocomplete="off"></div>
+      ${nd.order.length ? `<fieldset><legend>Exercises</legend>
+        <ul class="pick">${nd.order.map(id => {
+          const e = getEx(id), note = needNote(id, kit), where = daysOf(id), on = nd.on.has(id);
+          return `<li class="${on ? "" : "off"}"><label class="pick-head" for="nd-${esc(id)}"><input type="checkbox" id="nd-${esc(id)}" data-ndpick="${esc(id)}" ${on ? "checked" : ""}>
+            <span>${esc(e.name)}<em class="pick-sub">Starts at ${esc(e.steps[startLevel(id)][0])}</em></span>${note ? `<small>${esc(note)}</small>` : where.length ? `<small>also on ${esc(where.map(dayLabel).join(", "))}</small>` : ""}</label></li>`;
+        }).join("")}</ul></fieldset>`
+        : `<p class="note">The day starts empty. Open it and tap Add an exercise to fill it.</p>`}
+      <div class="btns"><button class="btn primary" data-ndsave id="nd-save">Add ${esc(withDay(nd.name.trim() || "this"))}</button></div>
+    </div>` : ""}`;
 }
 
 // ---------- backup and data ----------
@@ -1110,7 +1177,7 @@ async function copyText(text) {
 let wiz = null;
 
 function startWizard(edit) {
-  wiz = { edit, exp: null, days: state.days.map(d => ({ key: d.key, label: d.label })), plan: {}, levels: {}, returnDay: edit ? currentDay : dayKeys()[0] };
+  wiz = { edit, exp: edit ? state.exp || null : null, kit: state.kit || "", days: state.days.map(d => ({ key: d.key, label: d.label })), plan: {}, levels: {}, returnDay: edit ? currentDay : dayKeys()[0] };
   for (const { key } of wiz.days) {
     const cur = dayList(key);
     // When editing, standard exercises that were removed are listed again (unticked) so they can come back.
@@ -1118,13 +1185,30 @@ function startWizard(edit) {
     for (const id of wiz.plan[key].order) wiz.levels[id] = lvl(id);
   }
 }
-function wizSteps() { return (wiz.edit ? [] : ["setup", "setup-level"]).concat(["setup-days"], wiz.days.map((_, i) => "setup-d-" + i)); }
+function wizSteps() { return (wiz.edit ? [] : ["setup", "setup-level", "setup-kit"]).concat(["setup-days"], wiz.days.map((_, i) => "setup-d-" + i)); }
 function applyExperience(exp) {
   wiz.exp = exp;
-  for (const id of Object.keys(wiz.levels)) {
-    const e = baseEx(id);
-    wiz.levels[id] = exp === "new" ? 0 : exp === "some" ? e.start : Math.min(e.start + 1, e.steps.length - 1);
+  for (const id of Object.keys(wiz.levels)) wiz.levels[id] = levelFor(id, exp);
+}
+// First-run plan from the two answers: a short plan for someone new, the full one otherwise,
+// leaving out what the equipment can't support and topping each day up to at least four exercises.
+function buildFirstPlan() {
+  const kit = wiz.kit, exp = wiz.exp || "some";
+  for (const { key } of wiz.days) {
+    if (!DAYS[key]) continue;
+    const base = exp === "new" ? STARTER[key] : DAYS[key].list;
+    const on = new Set(base.filter(id => fits(id, kit)));
+    for (const id of FILL[key]) { if (on.size >= 4) break; if (fits(id, kit)) on.add(id); }
+    wiz.plan[key] = { order: uniq([...base, ...FILL[key]].filter(id => on.has(id)).concat(base, DAYS[key].list)), on };
   }
+  for (const id of uniq(Object.values(wiz.plan).flatMap(p => p.order))) wiz.levels[id] = levelFor(id, exp);
+}
+function fillFromTemplate(di, tplKey) {
+  const day = wiz.days[di], t = TEMPLATES.find(x => x.key === tplKey);
+  if (!day || !t) return;
+  wiz.plan[day.key] = pickFrom(t.ids, wiz.kit, 5);
+  for (const id of t.ids) if (wiz.levels[id] == null) wiz.levels[id] = Number.isInteger(state.levels[id]) ? lvl(id) : levelFor(id, wiz.exp || state.exp || "some");
+  if (/^Day \d+$/.test(day.label.trim()) && t.day) day.label = t.day;
 }
 function finishWizard() {
   const next = {};
@@ -1133,6 +1217,8 @@ function finishWizard() {
   const edit = wiz.edit;
   state.days = wiz.days.map((d, i) => ({ key: d.key, label: str(d.label, 16) || "Day " + (i + 1) }));
   state.plan = next;
+  if (wiz.kit) state.kit = wiz.kit;
+  if (wiz.exp) state.exp = wiz.exp;
   for (const id of uniq(Object.values(next).flat())) state.levels[id] = wiz.levels[id];
   for (const id of Object.keys(state.custom)) if (!daysOf(id).length) { delete state.custom[id]; delete state.levels[id]; delete state.logs[id]; delete state.names[id]; delete state.targets[id]; }
   state.setup = true;
@@ -1149,7 +1235,7 @@ function renderSetup(h) {
   if (wiz && !wiz.edit && state.setup) wiz = null;   // setup was finished or a backup restored meanwhile
   if (!wiz) startWizard(state.setup);
   const steps = wizSteps();
-  if (!steps.includes(h)) { location.replace("#" + steps[0]); return; }
+  if (!steps.includes(h) && !(wiz.edit && h === "setup-kit")) { location.replace("#" + steps[0]); return; }
   const stepNo = steps.indexOf(h) + (wiz.edit ? 1 : 0), stepCount = steps.length - (wiz.edit ? 0 : 1);
   const eyebrow = wiz.edit ? `Change my plan · ${stepNo} of ${stepCount}` : `Step ${stepNo} of ${stepCount}`;
   const nextStep = steps[steps.indexOf(h) + 1];
@@ -1164,6 +1250,7 @@ function renderSetup(h) {
         <li>See how each step is done, with an animation and a video link.</li>
         <li>Log your sets and Calgoal tells you when to move up.</li>
         <li>It works offline, and everything stays on this phone.</li>
+        <li>New to training? It sets you up with a short plan for about 3 days a week.</li>
       </ul>
       <div class="btns"><button class="btn primary big" data-wiz="setup-level">Set up my plan</button></div>
       <button class="linkbtn tap" data-backup style="justify-self:start">I have a backup to restore</button>
@@ -1178,7 +1265,7 @@ function renderSetup(h) {
     app.innerHTML = `<div class="setup">
       <p class="eyebrow">${eyebrow}</p>
       <div class="exhead"><h1>How much have you trained?</h1></div>
-      <p class="lead">This sets a starting level for every exercise. You can adjust each one on the next screens.</p>
+      <p class="lead">This sets your plan and a starting level for every exercise. You can change anything later.</p>
       <div class="choices">
         ${opt("new", "I'm new to this", "I can't do a full pull-up or 10 push-ups in a row yet.")}
         ${opt("some", "I've trained a bit", "I can do around 5 pull-ups and 10 or more push-ups.")}
@@ -1189,12 +1276,26 @@ function renderSetup(h) {
     return;
   }
 
+  if (h === "setup-kit") {
+    paint("pull");
+    const opt = k => `<button class="choice" data-kit="${k}" aria-pressed="${wiz.kit === k}"><b>${KITS[k].label}</b><span>${KITS[k].text}</span></button>`;
+    app.innerHTML = `<div class="setup">
+      <p class="eyebrow">${wiz.edit ? "Change my plan" : eyebrow}</p>
+      <div class="exhead"><h1>What can you train with?</h1></div>
+      <p class="lead">Calgoal leaves out exercises that need equipment you don't have. You can still add them yourself.</p>
+      <div class="choices">${Object.keys(KITS).map(opt).join("")}</div>
+      <div class="wiz-nav">${wiz.edit ? `<button class="btn ghost" data-wiz="setup-days">Back</button>` : `<button class="btn ghost" data-wizback>Back</button>`}</div>
+    </div>`;
+    return;
+  }
+
   if (h === "setup-days") {
     paint(wiz.days[0].key);
     app.innerHTML = `<div class="setup">
       <p class="eyebrow">${eyebrow}</p>
       <div class="exhead"><h1>Your training days</h1></div>
-      <p class="lead">Calgoal starts with Push, Pull and Legs. Rename a day, change the order, add one or remove one.</p>
+      <p class="lead">${wiz.edit ? "Rename a day, change the order, add one or remove one." : "Calgoal starts with Push, Pull and Legs: one of each, about 3 days a week. Rename a day, change the order, add one or remove one."}</p>
+      ${wiz.edit ? `<p class="note">Equipment: <b>${esc((KITS[wiz.kit] || { label: "not set" }).label)}</b> <button class="linkbtn" data-wiz="setup-kit">Change</button></p>` : ""}
       <ul class="dayedit">${wiz.days.map((d, i) => `<li style="--c:${dayColor(d.key)}">
         <input type="text" id="dn-${d.key}" data-dayname="${i}" value="${esc(d.label)}" maxlength="16" autocomplete="off" aria-label="Name of day ${i + 1}">
         <button class="icon" data-dayup="${i}" aria-label="Move ${esc(d.label)} up" ${i === 0 ? "disabled" : ""}>↑</button>
@@ -1213,21 +1314,26 @@ function renderSetup(h) {
   app.innerHTML = `<div class="setup">
     <p class="eyebrow">${eyebrow}</p>
     <div class="exhead"><h1>${dayHeading(day.label || "Day " + (di + 1))}</h1></div>
-    ${p.order.length ? `<p class="lead">Untick anything you don't want to train. For the rest, choose the hardest step you can do for the sets and reps shown. The arrows change the order.</p>
+    ${p.order.length ? `<p class="lead">${wiz.edit ? "Untick anything you don't want to train. For the rest, choose the hardest step you can do for the sets and reps shown."
+      : wiz.exp === "new" ? "We've picked a short plan to start with, at the easiest step of each exercise. If it looks right, just tap Next."
+      : "We've ticked a full plan at a level that matches your answer. If it looks right, just tap Next."}</p>
+    ${!wiz.edit ? `<p class="note">To change anything, untick an exercise or pick a different starting step. The arrows change the order.</p>` : ""}
+    ${day.key === "pull" && wiz.kit && !kitHas(wiz.kit).includes("bar") ? `<p class="note">Pulling exercises need a bar, so for now this day trains your back and core on the floor. A doorway pull-up bar opens up the rest.</p>` : ""}
     <ul class="pick">
       ${p.order.map((id, k) => {
         const e = getEx(id), on = p.on.has(id);
         const also = wiz.days.filter(x => x.key !== day.key && wiz.plan[x.key].on.has(id));
         return `<li class="${on ? "" : "off"}">
           <label class="pick-head" for="pk-${esc(id)}"><input type="checkbox" id="pk-${esc(id)}" data-pick="${esc(id)}" ${on ? "checked" : ""}>
-            <span>${esc(e.name)}</span>${also.length ? `<small>also on ${also.map(x => esc(x.label)).join(", ")}</small>` : ""}</label>
+            <span>${esc(e.name)}</span>${needNote(id, wiz.kit) ? `<small>${esc(needNote(id, wiz.kit))}</small>` : also.length ? `<small>also on ${also.map(x => esc(x.label)).join(", ")}</small>` : ""}</label>
           <div class="pick-row"><select id="lv-${esc(id)}" data-lv="${esc(id)}" aria-label="Your level for ${esc(e.name)}" ${on ? "" : "disabled"}>
             ${e.steps.map((s, i) => `<option value="${i}" ${i === wiz.levels[id] ? "selected" : ""}>${i + 1}. ${esc(s[0])}${s[1] ? " · " + esc(s[1]) : ""}</option>`).join("")}
           </select>
           <button class="icon" data-exup="${k}" aria-label="Move ${esc(e.name)} up" ${k === 0 ? "disabled" : ""}>↑</button>
           <button class="icon" data-exdown="${k}" aria-label="Move ${esc(e.name)} down" ${k === p.order.length - 1 ? "disabled" : ""}>↓</button></div></li>`;
       }).join("")}
-    </ul>` : `<p class="lead">This day is empty for now. When you've finished here, open it and tap <b>Add an exercise</b> to fill it from the library or with your own.</p>`}
+    </ul>` : `<p class="lead">This day is empty. Start it from a template, or leave it empty and add exercises later.</p>
+      <div class="tpls">${TEMPLATES.filter(t => t.ids.length).map(t => `<button class="btn ghost small" data-tplfill="${t.key}">${esc(t.label)}</button>`).join("")}</div>`}
     <p class="note">You can add more exercises later, from a library of ${Object.keys(CATALOG).length} ready-made progressions or your own.</p>
     <div class="wiz-nav"><button class="btn ghost" data-wizback>Back</button>
       ${nextStep ? `<button class="btn primary" data-wiz="${nextStep}">Next: ${esc(withDay(wiz.days[di + 1].label || "Day " + (di + 2)))}</button>`
@@ -1260,10 +1366,12 @@ function route(fromNav = true) {
     if (h === "backup") renderBackup();
     else if (h === "progress") renderProgress();
     else if (h === "skills") renderSkills();
+    else if (h === "newday") { if (fromNav) nd = null; renderNewDay(); }
     else if (wk && state.plan[wk[1]]) renderWorkout(wk[1], wk[2]);
     else if (h.startsWith("ex-") && getEx(h.slice(3)) && daysOf(h.slice(3)).length) renderEx(h.slice(3));
     else renderDay(state.plan[h] ? h : currentDay);
   }
+  const at = document.querySelector(".addtab"); if (at) at.setAttribute("aria-current", String(h === "newday"));
   document.querySelectorAll(".navbtn").forEach(b => b.setAttribute("aria-current", b.id === "nav-" + h ? "page" : "false"));
   updateSkillsBadge();
   if (fromNav) window.scrollTo(0, 0);
@@ -1277,6 +1385,7 @@ const rerender = () => route(false);
 
 document.querySelector(".tabs").addEventListener("click", ev => {
   const t = ev.target.closest(".tab"); if (!t) return;
+  if (t.hasAttribute("data-newday")) { location.hash = "newday"; return; }
   currentDay = t.dataset.day;
   if (location.hash === "#" + t.dataset.day) route(); else location.hash = t.dataset.day;
 });
@@ -1381,6 +1490,51 @@ app.addEventListener("click", async ev => {
     location.hash = "ex-" + sk.ex; return;
   }
 
+  // library and new days
+  if ((el = hit("[data-lib]")) && add) {
+    const id = el.dataset.lib, g = el.closest("[data-group]");
+    add.fromLib = true; add.libOpen = g ? g.dataset.group : null;
+    chooseMatch({ name: getEx(id).name, id, step: -1 });
+    document.getElementById("q").scrollIntoView({ block: "start" });
+    return;
+  }
+  if (hit("[data-libback]") && add) {
+    const q = document.getElementById("q"); q.value = add.query = "";
+    add.phase = "idle"; add.match = null; add.result = null; add.fromLib = false;
+    renderAddBody();
+    const g = document.querySelector(`[data-group="${add.libOpen}"]`); if (g) g.scrollIntoView({ block: "start" });
+    return;
+  }
+  if (hit("[data-newday]")) { location.hash = "newday"; return; }
+  if ((el = hit("[data-tpl]")) && nd) {
+    const tp = TEMPLATES.find(x => x.key === el.dataset.tpl), pk = pickFrom(tp.ids, state.kit, 5);
+    nd.tpl = tp.key; nd.order = pk.order; nd.on = pk.on;
+    if (!nd.touched) {
+      let name = tp.day || "Day " + (state.days.length + 1);
+      if (state.days.some(d => d.label.toLowerCase() === name.toLowerCase())) name = str(name, 14) + " 2";
+      nd.name = name;
+    }
+    rerender();
+    const f = document.getElementById("nd-form"); if (f) f.scrollIntoView({ block: "start", behavior: REDUCE_MOTION ? "auto" : "smooth" });
+    return;
+  }
+  if (hit("[data-ndsave]") && nd) {
+    if (state.days.length >= MAX_DAYS) return;
+    let n = 4; while (state.plan["d" + n]) n++;
+    const key = "d" + n, label = str(nd.name, 16) || "Day " + (state.days.length + 1);
+    const ids = nd.order.filter(id => nd.on.has(id));
+    for (const id of ids) state.levels[id] = startLevel(id);
+    state.days.push({ key, label });
+    state.plan[key] = ids;
+    persist();
+    currentDay = key; nd = null;
+    renderTabs();
+    location.hash = key;
+    toast(ids.length ? `${withDay(label)} added` : `${withDay(label)} added. Tap Add an exercise to fill it.`);
+    return;
+  }
+  if (wiz && (el = hit("[data-tplfill]"))) { fillFromTemplate(Number(location.hash.slice(9)), el.dataset.tplfill); rerender(); return; }
+
   // add exercise
   if (hit("[data-find]")) { findLadder(); return; }
   if (hit("[data-manual]")) { add.phase = "manual"; add.msg = ""; renderAddBody(); return; }
@@ -1417,7 +1571,12 @@ app.addEventListener("click", async ev => {
 
   // setup and plan editing
   if ((el = hit("[data-wiz]"))) { location.hash = el.dataset.wiz; return; }
-  if ((el = hit("[data-exp]")) && wiz) { applyExperience(el.dataset.exp); location.hash = "setup-days"; return; }
+  if ((el = hit("[data-exp]")) && wiz) { applyExperience(el.dataset.exp); location.hash = "setup-kit"; return; }
+  if ((el = hit("[data-kit]")) && wiz) {
+    wiz.kit = el.dataset.kit;
+    if (!wiz.edit) buildFirstPlan();
+    location.hash = "setup-days"; return;
+  }
   if (hit("[data-wizback]") && wiz) {
     const steps = wizSteps(), i = steps.indexOf(location.hash.slice(1));
     if (wiz.edit && i <= 0) { currentDay = wiz.returnDay; wiz = null; location.hash = currentDay; } else location.hash = steps[Math.max(0, i - 1)];
@@ -1518,8 +1677,13 @@ app.addEventListener("submit", ev => {
 
 // Setup screens: ticking an exercise, choosing its level, naming a day.
 app.addEventListener("change", ev => {
-  if (!wiz) return;
   const t = ev.target;
+  if (nd && t.matches("[data-ndpick]")) {
+    if (t.checked) nd.on.add(t.dataset.ndpick); else nd.on.delete(t.dataset.ndpick);
+    t.closest("li").classList.toggle("off", !t.checked);
+    return;
+  }
+  if (!wiz) return;
   if (t.matches("[data-pick]")) {
     const day = wiz.days[Number(location.hash.slice(9))];
     if (!day) return;
@@ -1533,11 +1697,17 @@ app.addEventListener("change", ev => {
   }
 });
 app.addEventListener("input", ev => {
+  if (nd && ev.target.id === "nd-name") {
+    nd.name = ev.target.value; nd.touched = true;
+    const b = document.getElementById("nd-save"); if (b) b.textContent = "Add " + withDay(nd.name.trim() || "this");
+    return;
+  }
   if (wiz && ev.target.matches("[data-dayname]")) wiz.days[Number(ev.target.dataset.dayname)].label = ev.target.value;
 });
 app.addEventListener("keydown", ev => {
   if (ev.key !== "Enter") return;
   if (ev.target.id === "tg-in") { ev.preventDefault(); const b = app.querySelector("[data-savetarget]"); if (b) b.click(); }
+  if (ev.target.id === "nd-name") { ev.preventDefault(); ev.target.blur(); }
   if (ev.target.id === "nm-in") { ev.preventDefault(); const b = app.querySelector("[data-savename]"); if (b) b.click(); }
   if (ev.target.matches(".c-group")) ev.target.dispatchEvent(new MouseEvent("click", { bubbles: true }));
 });
