@@ -1,62 +1,66 @@
 # Calgoal
 
-A calisthenics app for Push, Pull and Legs days (or your own training days). It shows a progression ladder for each exercise, walks you through each workout, keeps a session log with charts and a training calendar, and tells you when to move up. A Skills screen shows which skills, like the muscle-up or front lever, your current levels unlock. New users get a short starter plan matched to their equipment, and you can add days like Abs or Back from ready-made templates. It works offline, and everything you enter stays on your phone.
+**Know when you're ready for the next progression.**
 
-## Put it online (one time)
+Calgoal is a free calisthenics app built around one question: *am I ready to move up?* Every exercise is a ladder of progressions, from the easiest version to the hardest. You log your sets, and Calgoal tells you when to move to the next step and which skills, like the muscle-up or front lever, your current levels unlock.
 
-1. Sign in to github.com (or create a free account).
-2. Click **+** at the top right, then **New repository**. Name it `rung-by-rung`, leave it **Public**, and click **Create repository**.
-3. On the new repository's page, click **uploading an existing file**.
-4. Drag in everything inside this folder: `index.html`, `app.js`, `data.js`, `styles.css`, `sw.js`, `manifest.webmanifest`, `README.md`, and the `icons` and `fonts` folders. Click **Commit changes**.
-5. Go to **Settings**, then **Pages**. Under "Branch", choose `main` and `/ (root)`, then click **Save**.
-6. After a minute or two, the page shows your app's address: `https://YOUR-USERNAME.github.io/rung-by-rung/`.
+No account, no ads, no tracking. It works offline, and everything you log stays on your phone.
 
-## Install it on your Android phone
+**[Open Calgoal →](https://jacob-hub-esg.github.io/calgoal/)** (best on a phone)
 
-1. Open the address in **Chrome**.
-2. Tap the **⋮** menu, then **Add to home screen**, then **Install**.
+<p>
+  <img src="screenshots/calgoal-1-pull-day.jpg" width="200" alt="Pull day: the exercise list with each exercise's current step, last session and a Ready to move up label">
+  <img src="screenshots/calgoal-2-exercise.jpg" width="200" alt="Exercise page: an animation of the pull-up, the target in plain words and the set log">
+  <img src="screenshots/calgoal-3-skills.jpg" width="200" alt="Skills screen: an unlocked skill with its requirements ticked off">
+  <img src="screenshots/calgoal-4-chart.jpg" width="200" alt="Progress chart of sets per session against the target line">
+</p>
+
+## Features
+
+- **Progression ladders.** 53 exercises, each with 3 to 7 steps from easiest to hardest, and an animation for almost every step.
+- **A move-up coach.** Log your sets. Once every set hits the target in two sessions in a row, Calgoal tells you you're ready for the next step. If a step is too hard, it suggests dropping back.
+- **Skills to unlock.** 15 skills, including the muscle-up, front lever, handstand, planche and pistol squat. Each shows what it needs, for example 15 chest-to-bar pull-ups, and how close you are.
+- **Workout mode.** Walks you through the day one exercise at a time, with your last session filled in and a timer for holds.
+- **Progress.** A chart for each exercise, a training calendar, weekly streaks and a history of level-ups.
+- **Your plan, your way.** Starts with Push, Pull and Legs. Add days like Abs or Back from templates, browse the library by body part, reorder, rename and change targets.
+- **Beginner friendly.** Setup asks about your experience and equipment (just the floor, a pull-up bar, or a park) and builds a short starter plan to match.
+
+## Install it
+
+**Android or iPhone, from the website**
+
+1. Open [the app](https://jacob-hub-esg.github.io/calgoal/) in Chrome (Android) or Safari (iPhone).
+2. Android: tap **⋮**, then **Add to home screen**. iPhone: tap **Share**, then **Add to Home Screen**.
 3. Open Calgoal from your home screen. It opens full screen and works without internet.
 
-## Install it on an iPhone
+**Android app (APK)**
 
-1. Open the address in **Safari**.
-2. Tap the **Share** button (the square with an arrow), scroll down and tap **Add to Home Screen**, then **Add**.
-3. Open Calgoal from your home screen. It opens full screen and works without internet.
+Download `Calgoal.apk` from the [latest release](https://github.com/jacob-hub-esg/calgoal/releases/latest) and open it. Android asks once to allow installing apps from your browser or Files app.
 
-Each phone keeps its own data. To copy it from one phone to another, use **Backup and data**.
+## Your data
 
-## Move your data from the Claude version
+There's no server and no account. Your plan, levels and log are saved in your browser's storage on your phone, and nothing is sent anywhere. Because the data lives only on your phone, use **Backup and data → Save backup file** now and then. The app reminds you if you haven't backed up in a while. The same backup moves your data to another phone.
 
-1. In the Claude version, scroll to the bottom of any day and tap **Backup and restore**, then **Copy backup text**.
-2. In the phone app, tap **Backup and data**, paste into the Restore box, and tap **Restore**, then **Replace**.
+## How it's built
 
-## Keep your data safe
+- Plain HTML, CSS and JavaScript: no framework and no build step. The app is the files in this repository.
+- The exercise animations are original SVG stick-figure animations drawn in code (`anim.js`, `moves.js`).
+- It works offline through a service worker (`sw.js`).
+- The Android app wraps the same files with [Capacitor](https://capacitorjs.com/) and is built by GitHub Actions (`.github/workflows/android.yml`).
+- Built with a lot of help from Claude, an AI assistant.
 
-Your levels and log live only on this phone. Use **Backup and data → Save backup file** now and then. Always save a backup before you uninstall the app or clear Chrome's data.
+To run it on your computer, serve this folder with any static web server, for example `python3 -m http.server`, and open `http://localhost:8000`.
 
-## Updating the app later
+Maintainer notes on publishing and building the Android app are in [docs/SETUP.md](docs/SETUP.md).
 
-Upload the changed files to the repository to replace the old ones. Change `VERSION` in `sw.js` (for example from `"v1"` to `"v2"`) so phones pick up the update. The new version appears the second time you open the app.
+## Feedback
 
-## The Android app (Calgoal.apk)
+Ideas, bugs or a confusing screen? [Open an issue](https://github.com/jacob-hub-esg/calgoal/issues). It helps to say which phone and browser you used.
 
-The same repository also builds a real Android app with every file inside it, so it works without the website. GitHub builds it for you; nothing needs installing on a computer.
+## Good to know
 
-**One-time setup**
+Calgoal is a training log, not medical advice. The move-up targets and skill requirements are common guidelines, not rules, so go by how your joints feel too.
 
-1. The repository needs these files in its main folder besides the web app: `package.json`, `package-lock.json`, `capacitor.config.json`, `prepare-android.js`, `android-icon.png`, `android-icon-foreground.png`, `android-icon-background.png` and `android-splash.png`. It also needs the build script at `.github/workflows/android.yml`. Create that one with **Add file → Create new file**, type the whole path as the name, and paste the script in.
-2. Go to **Settings → Secrets and variables → Actions → New repository secret** and add two secrets:
-   - `CALGOAL_KEYSTORE`: the long text from your signing-key file.
-   - `CALGOAL_KEYSTORE_PASSWORD`: the password from the same file.
+## Credits
 
-Keep the signing key and password somewhere safe, outside this repository. Every update must be signed with the same key. Without it, Android only installs a new version after you uninstall the old one, which deletes the app's data.
-
-**Build and install**
-
-1. Open the **Actions** tab, choose **Build Android app**, then **Run workflow**. It takes about 5–10 minutes.
-2. Open the repository's **Releases** page on your phone and download **Calgoal.apk** from the newest release.
-3. Open the file. Allow your browser or Files app to install apps when Android asks. If Play Protect warns that the developer is unknown, choose **Install anyway**.
-
-The Android app keeps its own data, separate from the version installed from the website. Move it across with **Backup and data**. In the Android app, **Save backup file** opens Android's share menu, so you can keep the file in Drive, Files or email.
-
-**Updating:** upload the changed files, run the workflow again, and install the new Calgoal.apk over the old one. Your data stays.
+Fonts: [Big Shoulders Display](https://fonts.google.com/specimen/Big+Shoulders+Display), [Figtree](https://fonts.google.com/specimen/Figtree) and [IBM Plex Mono](https://fonts.google.com/specimen/IBM+Plex+Mono), all under the SIL Open Font License.
