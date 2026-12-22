@@ -10,8 +10,8 @@ No account, no ads, no tracking. It works offline, and everything you log stays 
 
 <p>
   <img src="screenshots/calgoal-1-pull-day.jpg" width="200" alt="Pull day: the exercise list with each exercise's current step, last session and a Ready to move up label">
-  <img src="screenshots/calgoal-2-exercise.jpg" width="200" alt="Exercise page: an animation of the pull-up, the target in plain words and the set log">
-  <img src="screenshots/calgoal-3-skills.jpg" width="200" alt="Skills screen: an unlocked skill with its requirements ticked off">
+  <img src="screenshots/calgoal-2-exercise.jpg" width="200" alt="Workout screen: an animation of the pull-up, the target in plain words and big boxes for each set">
+  <img src="screenshots/calgoal-3-skills.jpg" width="200" alt="Skills screen: a grid of skills showing which are unlocked, close or locked">
   <img src="screenshots/calgoal-4-chart.jpg" width="200" alt="Progress chart of sets per session against the target line">
 </p>
 
@@ -20,7 +20,7 @@ No account, no ads, no tracking. It works offline, and everything you log stays 
 - **Progression ladders.** 53 exercises, each with 3 to 7 steps from easiest to hardest, and an animation for almost every step.
 - **A move-up coach.** Log your sets. Once every set hits the target in two sessions in a row, Calgoal tells you you're ready for the next step. If a step is too hard, it suggests dropping back.
 - **Skills to unlock.** 15 skills, including the muscle-up, front lever, handstand, planche and pistol squat. Each shows what it needs, for example 15 chest-to-bar pull-ups, and how close you are.
-- **Workout mode.** Walks you through the day one exercise at a time, with your last session filled in and a timer for holds.
+- **Workout mode.** Walks you through the day one exercise at a time, with last session's numbers as a guide and a timer for holds. Every set is kept as you type it.
 - **Progress.** A chart for each exercise, a training calendar, weekly streaks and a history of level-ups.
 - **Your plan, your way.** Starts with Push, Pull and Legs. Add days like Abs or Back from templates, browse the library by body part, reorder, rename and change targets.
 - **Beginner friendly.** Setup asks about your experience and equipment (just the floor, a pull-up bar, or a park) and builds a short starter plan to match.

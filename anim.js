@@ -116,10 +116,25 @@ const CalAnim = (() => {
     }
   }
 
+  // The frame for a move: its set view, widened if needed so no part of the body is ever cut off.
+  function viewOf(def) {
+    if (def._view) return def._view;
+    let [x, y, w, h] = (def.view || "0 0 120 110").split(" ").map(Number), r = x + w, b = y + h;
+    const len = keysOf(def).reduce((t, k) => t + k.hold + k.move, 0), pad = 5;
+    for (let i = 0; i <= 24; i++) {
+      const s = solve(poseAt(def, len * i / 24), !!def.front);
+      const pts = [s.armN, s.armF, s.legN, s.legF].flatMap(l => [l.root, l.j, l.end, l.toe]).concat([s.sh, s.hip]).filter(Boolean).map(q => [q[0], q[1], pad]);
+      for (const [px, py, m] of pts.concat([[s.head[0], s.head[1], L.head + 3]])) {
+        x = Math.min(x, px - m); r = Math.max(r, px + m); y = Math.min(y, py - m); b = Math.max(b, py + m);
+      }
+    }
+    return def._view = [x, y, r - x, b - y].map(v => +v.toFixed(1)).join(" ");
+  }
+
   // Draws one animation into a container. Returns a controller.
   function mount(container, def, opts = {}) {
     const front = !!def.front;
-    const svg = el("svg", { viewBox: def.view || "0 0 120 110", class: "ca" + (front ? " ca-front" : ""), role: "img", "aria-label": opts.label || "Exercise animation" });
+    const svg = el("svg", { viewBox: viewOf(def), class: "ca" + (front ? " ca-front" : ""), role: "img", "aria-label": opts.label || "Exercise animation" });
     drawProps(el("g", {}, svg), def.props);
     const dyn = el("g", {}, svg);
     const strapN = def.rings != null ? el("line", { class: "ca-strap" }, dyn) : null;
@@ -176,5 +191,11 @@ const CalAnim = (() => {
     return ctl;
   }
 
-  return { mount, solve, poseAt, L, pt };
+  // The moment that best shows a move as a still picture: the middle of its last key pose.
+  function peak(def) {
+    const keys = keysOf(def), n = keys.length - 1;
+    return n < 1 ? 0 : keys.slice(0, n).reduce((a, k) => a + k.hold + k.move, 0) + keys[n].hold / 2;
+  }
+
+  return { mount, solve, poseAt, peak, L, pt };
 })();

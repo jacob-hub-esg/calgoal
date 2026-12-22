@@ -17,6 +17,7 @@ const str = (v, n) => String(v ?? "").trim().slice(0, n);
 const norm = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, "").replace(/(es|s)$/, "");
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const uniq = a => [...new Set(a)];
+const cleanNum = v => Math.max(0, Math.min(9999, Math.round(Number(v) || 0)));
 const isDate = s => /^\d{4}-\d{2}-\d{2}$/.test(String(s));
 
 function toast(msg) {
@@ -41,11 +42,12 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 // names / targets: the person's own names and targets, laid over the built-in ones
 // logs:    sessions per exercise                  ups:    history of level changes
 // skillsSeen: unlocked skills already shown on the Skills screen
+// drafts:  sets typed but not saved yet, so closing the app mid-exercise loses nothing
 // kit / exp: answers from setup (equipment, experience), used to pick exercises and starting levels
 function blankState() {
   const plan = {};
   for (const d of DEFAULT_DAYS) plan[d.key] = DAYS[d.key].list.slice();
-  return { setup: false, days: DEFAULT_DAYS.map(d => ({ key: d.key, label: d.label })), plan, levels: {}, custom: {}, names: {}, targets: {}, logs: {}, ups: [], backupAt: "", snooze: "", skillsSeen: [], kit: "", exp: "" };
+  return { setup: false, days: DEFAULT_DAYS.map(d => ({ key: d.key, label: d.label })), plan, levels: {}, custom: {}, names: {}, targets: {}, logs: {}, ups: [], backupAt: "", snooze: "", skillsSeen: [], drafts: {}, kit: "", exp: "" };
 }
 let state = blankState();
 let exCache = new Map();
@@ -116,6 +118,13 @@ function normalizeState(raw) {
       if (list.length) s.logs[id] = list;
     }
   }
+  if (raw.drafts && typeof raw.drafts === "object") {
+    for (const [id, dr] of Object.entries(raw.drafts)) {
+      if (!known(id) || !dr || !isDate(dr.d) || !Array.isArray(dr.sets)) continue;
+      const sets = dr.sets.slice(0, 6).map(v => v == null || v === "" ? null : cleanNum(v));
+      if (sets.some(v => v != null)) s.drafts[id] = { d: dr.d, step: Math.max(0, Number(dr.step) | 0), sets };
+    }
+  }
   if (Array.isArray(raw.ups)) {
     s.ups = raw.ups.filter(u => u && known(u.id) && isDate(u.d) && Number.isInteger(u.from) && Number.isInteger(u.to)).slice(-100)
       .map(u => ({ d: u.d, id: String(u.id), from: u.from, to: u.to }));
@@ -182,15 +191,6 @@ function dayLabel(k) { const d = state.days.find(x => x.key === k); return d ? d
 const withDay = label => /\bday\b/i.test(label) ? label : label + " day";
 const dayName = k => withDay(dayLabel(k));
 function dayColor(k) { return DAYS[k] ? `var(--${k})` : EXTRA_COLORS[(parseInt(String(k).slice(1), 10) || 0) % EXTRA_COLORS.length]; }
-// The shortest start of a day's name that no other day shares: "Pus", "Pul", "L".
-function dayAbbr(k) {
-  const mine = dayLabel(k).replace(/\s+/g, ""), others = state.days.filter(d => d.key !== k).map(d => d.label.replace(/\s+/g, "").toLowerCase());
-  for (let n = 1; n <= 3; n++) {
-    const a = mine.slice(0, n);
-    if (a.length === n && !others.some(o => o.startsWith(a.toLowerCase()))) return a.charAt(0).toUpperCase() + a.slice(1).toLowerCase();
-  }
-  return String(dayKeys().indexOf(k) + 1);
-}
 const dayHeading = label => `<em>${esc(label)}</em>${/\bday\b/i.test(label) ? "" : " day"}`;
 
 function baseEx(id) { return EX[id] || CATALOG[id] || state.custom[id] || null; }
@@ -212,6 +212,7 @@ function lvl(id) { const e = baseEx(id), v = state.levels[id]; return Number.isI
 function setLevel(id, n) {
   const from = lvl(id);
   if (n === from) return;
+  commitDraft(id);
   state.levels[id] = n;
   state.ups = state.ups.concat({ d: today(), id, from, to: n }).slice(-100);
   persist();
@@ -247,14 +248,31 @@ function buildIndex() {
 function latestLog(id) { const l = state.logs[id]; return l && l.length ? l[l.length - 1] : null; }
 function stepLogs(id, c) { return (state.logs[id] || []).filter(l => l.step === c); }
 function doneToday(id) { const l = latestLog(id); return !!l && l.d === today(); }
-// One entry per exercise per day: saving again on the same day updates it.
-function saveLog(id, vals) {
-  const c = lvl(id), t = today();
-  const list = state.logs[id] = state.logs[id] || [];
-  const last = list[list.length - 1];
-  if (last && last.d === t && last.step === c) last.sets = vals; else list.push({ d: t, step: c, sets: vals });
+// One entry per exercise, step and day: saving again on the same day updates it.
+function saveLog(id, vals, step = lvl(id), d = today()) {
+  const list = (state.logs[id] || []).slice();
+  const same = list.find(l => l.d === d && l.step === step);
+  if (same) same.sets = vals;
+  else {
+    let i = list.length;
+    while (i > 0 && list[i - 1].d > d) i--;
+    list.splice(i, 0, { d, step, sets: vals });
+  }
   state.logs[id] = list.slice(-LOG_CAP);
+  delete state.drafts[id];
   persist();
+}
+// Typed numbers are kept as a draft from the first keystroke. A draft turns into a log entry when it's
+// saved, when the person moves on to something else, or the next time the app opens on a later day.
+function draftFor(id) { const dr = state.drafts[id]; return dr && dr.d === today() && dr.step === lvl(id) ? dr : null; }
+function commitDraft(id) {
+  const dr = state.drafts[id];
+  if (!dr) return null;
+  const vals = dr.sets.filter(v => v != null);
+  if (baseEx(id) && vals.length) { saveLog(id, vals, dr.step, dr.d); return vals; }
+  delete state.drafts[id];
+  persist();
+  return null;
 }
 // Where the person stands on their current step:
 // "none" (nothing logged), "hard", "keep", "once" (target hit in the latest session), "ready" (two sessions in a row).
@@ -298,35 +316,89 @@ function verdictHTML(id) {
   return `<div class="verdict"><b>Stay on this step</b><span>${inRange ? "You're in the working range. " : ""}${hits} of ${plural(tg.sets, "set")} reached ${fmtGoal(tg)}.${cmp}</span></div>`;
 }
 
-// The log form, filled in from the last session on this step so only the differences need typing.
-function logFormHTML(id) {
-  const c = lvl(id), tg = parseTarget(getEx(id).steps[c][1]);
-  const logs = stepLogs(id, c), last = logs[logs.length - 1];
-  const isToday = !!last && last.d === today();
-  const n = Math.max(tg ? tg.sets : 3, last ? Math.min(last.sets.length, 6) : 0);
-  const hint = isToday ? "Logged today. Change a number and save to update it."
-    : last ? `Filled in from ${fmtAgo(last.d)}. Change what's different.`
+// What the log form shows. `prev` is the last session before today: its numbers appear as grey hints only,
+// so nothing counts as done until the person types it or taps "Same as last time".
+function logInfo(id) {
+  const c = lvl(id), tg = parseTarget(getEx(id).steps[c][1]), logs = stepLogs(id, c), t = today();
+  const now = logs.find(l => l.d === t) || null, prev = logs.filter(l => l.d < t).pop() || null, draft = draftFor(id);
+  const vals = draft ? draft.sets : now ? now.sets : [];
+  const n = Math.min(6, Math.max(tg ? tg.sets : 3, vals.length, prev ? prev.sets.length : 0));
+  return { c, tg, now, prev, draft, vals, n };
+}
+const setInputs = () => [...document.querySelectorAll("#logform input[type=number]")];
+function logFormHTML(id, inWorkout) {
+  const { tg, prev, vals, n } = logInfo(id), secs = !!tg && tg.unit === "s";
+  const cols = n === 4 ? 2 : Math.min(n, 3);
+  return `<form class="log" id="logform" novalidate autocomplete="off">
+      <div class="k">Today's sets${tg ? ` · ${secs ? "seconds" : "reps"}${tg.per ? " per " + tg.per : ""}` : ""}</div>
+      <div class="sets" style="--cols:${cols}">${Array.from({ length: n }, (_, i) => `<div class="set">
+          <label for="set-${i + 1}">Set ${i + 1}</label>
+          <input id="set-${i + 1}" type="number" inputmode="numeric" enterkeyhint="${i + 1 < n ? "next" : "done"}" min="0" max="9999" value="${vals[i] != null ? vals[i] : ""}" placeholder="${prev && prev.sets[i] != null ? prev.sets[i] : ""}">
+          <div class="nudge"><button type="button" data-inc="-1" data-i="${i}" aria-label="Set ${i + 1}: less">−</button><button type="button" data-inc="1" data-i="${i}" aria-label="Set ${i + 1}: more">+</button></div>
+        </div>`).join("")}</div>
+      <p class="note" id="log-hint"></p>
+      <div class="btns">${inWorkout ? "" : `<button class="btn primary" type="submit" id="log-save">Save</button>`}
+        ${prev ? `<button class="btn ghost" type="button" data-same>Same as last time</button>` : ""}
+        ${secs ? `<div id="timer" class="timer"><button class="btn ghost" type="button" data-timer>Time a set</button></div>` : ""}</div>
+    </form>`;
+}
+// Keeps the hint, ticks and buttons in step with what's typed, without redrawing the form.
+function refreshLog() {
+  const id = ctxId(), form = document.getElementById("logform");
+  if (!id || !form) return;
+  const { tg, now, prev, draft } = logInfo(id), inputs = setInputs(), any = inputs.some(i => i.value !== "");
+  inputs.forEach((inp, i) => {
+    const ok = !!tg && inp.value !== "" && Number(inp.value) >= tg.goal;
+    inp.closest(".set").classList.toggle("ok", ok);
+    inp.closest(".set").querySelector("label").textContent = `Set ${i + 1}${ok ? " ✓" : ""}`;
+  });
+  document.getElementById("log-hint").textContent = draft ? (now ? "Changed. Save to update today's entry." : "Kept on your phone as you type. Save when you've finished your sets.")
+    : now ? "Saved for today. Change a number to update it."
+    : prev ? `Grey numbers are from ${fmtAgo(prev.d)}. Type what you do today.`
     : `Type the ${tg ? unitLabel(tg) : "reps or seconds in each set"}.`;
-  return `<form class="log" id="logform" novalidate>
-      <div class="k">Log this session</div>
-      <div class="sets">${Array.from({ length: n }, (_, i) => `<label for="set-${i + 1}">Set ${i + 1}<input id="set-${i + 1}" type="number" inputmode="numeric" min="0" max="9999" value="${last && last.sets[i] != null ? last.sets[i] : ""}"></label>`).join("")}
-        <button class="btn primary" type="submit">${isToday ? "Update" : "Save"}</button></div>
-      <p class="note" id="log-hint">${hint}</p>
-      ${tg && tg.unit === "s" ? `<div id="timer" class="timer"><button class="btn ghost" type="button" data-timer>Time a set</button></div>` : ""}
-    </form>
-    ${last && !isToday ? verdictHTML(id).replace(/^<div class="verdict[^"]*">/, m => `${m}<small class="when">From your session ${fmtAgo(last.d)}</small>`) : verdictHTML(id)}`;
+  const same = form.querySelector("[data-same]"); if (same) same.hidden = any;
+  const save = document.getElementById("log-save");
+  if (save) { save.disabled = !draft; save.textContent = now ? "Update" : "Save"; }
+  const main = document.getElementById("wk-main");
+  if (main) {
+    const mode = draft ? "save" : now ? "next" : "skip";
+    main.dataset.mode = mode;
+    main.className = "btn big " + (mode === "skip" ? "ghost" : "primary");
+    main.textContent = mode === "save" ? (now ? "Update" : "Save") : mode === "next" ? main.dataset.next : main.dataset.skip;
+  }
+}
+function keepDraft() {
+  const id = ctxId();
+  if (!id) return;
+  const sets = setInputs().map(i => i.value.trim() === "" ? null : cleanNum(i.value));
+  if (sets.some(v => v != null)) state.drafts[id] = { d: today(), step: lvl(id), sets }; else delete state.drafts[id];
+  persist();
+  refreshLog();
+}
+function submitLog() {
+  const id = ctxId(), vals = setInputs().filter(i => i.value.trim() !== "").map(i => cleanNum(i.value));
+  if (!id) return;
+  if (!vals.length) { const f = setInputs()[0]; if (f) f.focus(); return; }
+  killTimer();
+  saveLog(id, vals);
+  if (document.activeElement) document.activeElement.blur();
+  rerender();
+  const v = app.querySelector(".verdict");
+  if (v) v.scrollIntoView({ block: "nearest", behavior: REDUCE_MOTION ? "auto" : "smooth" });
+  const note = unlockNote();
+  if (note) toast(note);
 }
 
 function logListHTML(id) {
   const logs = state.logs[id];
   if (!logs || !logs.length) return "";
   const e = getEx(id);
-  const rows = logs.map((l, i) => ({ l, i })).slice(-6).reverse();
+  const rows = logs.map((l, i) => ({ l, i })).slice(-12).reverse();
   return `<section class="sect"><h2>Your log</h2><p>Latest first. A tick means every set hit the target.</p>
     <ul class="loglist">${rows.map(({ l, i }) => {
       const s = e.steps[l.step], tg = s && parseTarget(s[1]), ok = tg && evaluate(tg, l.sets) === "ready";
       return `<li><span class="dt">${esc(fmtDate(l.d))}</span>
-        <span class="what">${esc(s ? s[0] : "Step " + (l.step + 1))}${s && s[1] ? `<small>Target ${esc(s[1])}</small>` : ""}</span>
+        <span class="what">${esc(s ? s[0] : "Step " + (l.step + 1))}${s && s[1] ? `<small>Target ${esc(tg ? fmtGoal(tg) : s[1])}</small>` : ""}</span>
         <span class="vals${ok ? " hit" : ""}">${l.sets.join(" · ")}${tg && tg.unit === "s" ? "s" : ""}${ok ? " ✓" : ""}</span>
         <button class="del" data-dellog="${i}" aria-label="Delete this entry">×</button></li>`;
     }).join("")}</ul></section>`;
@@ -413,7 +485,8 @@ function renderDay(d) {
         ${list.map((id, i) => {
           const e = getEx(id), c = lvl(id), s = e.steps[c], logs = stepLogs(id, c), last = logs[logs.length - 1];
           const tg = parseTarget(s[1]), u = tg && tg.unit === "s" ? "s" : "";
-          const lastTxt = !last ? (state.logs[id] && state.logs[id].length ? "Not logged at this level yet" : "") : last.d === today() ? `<b class="today">✓ Today:</b> ${last.sets.join(" · ")}${u}` : `Last: ${last.sets.join(" · ")}${u}, ${fmtAgo(last.d)}`;
+          const dr = draftFor(id);
+          const lastTxt = dr ? `<b class="today">In progress:</b> ${dr.sets.map(v => v == null ? "–" : v).join(" · ")}` : !last ? (state.logs[id] && state.logs[id].length ? "Not logged at this level yet" : "") : last.d === today() ? `<b class="today">✓ Today:</b> ${last.sets.join(" · ")}${u}` : `Last: ${last.sets.join(" · ")}${u}, ${fmtAgo(last.d)}`;
           return `<li><button class="row" data-go="${esc(id)}">
             <span class="n">${i + 1}</span>
             <span class="txt"><span class="name">${esc(e.name)}${isAdded(id) ? "<small>Added</small>" : ""}</span>
@@ -439,19 +512,15 @@ function demoHTML(id, i, cls) {
   const a = animId(id, i);
   if (!a) return "";
   const name = getEx(id).steps[i][0];
-  return `<div class="demo ${cls}" data-anim="${a}" data-label="${esc(name)}"${REDUCE_MOTION ? ` role="button" tabindex="0" title="Tap to play"` : ""}></div>`;
+  return `<div class="demo ${cls}" data-anim="${a}" data-label="${esc(name)}"${/\bstill\b/.test(cls) ? ` aria-hidden="true"` : REDUCE_MOTION ? ` role="button" tabindex="0" title="Tap to play"` : ""}></div>`;
 }
-// Animations marked "lazy" only play while they're on screen, so a long list stays light.
-const lazyObs = "IntersectionObserver" in window ? new IntersectionObserver(entries => {
-  for (const en of entries) { const c = en.target._ctl; if (c) { if (en.isIntersecting) c.play(); else c.stop(); } }
-}, { threshold: 0.3 }) : null;
+// Animations marked "still" show one frame, so a screen full of them stays calm and light.
 function mountDemos(scope) {
   if (typeof CalAnim === "undefined") return;
   scope.querySelectorAll(".demo[data-anim]").forEach(el => {
     if (el.firstChild) return;
-    const lazy = el.classList.contains("lazy") && !!lazyObs && !REDUCE_MOTION;
-    el._ctl = CalAnim.mount(el, MOVES[el.dataset.anim], { label: "Animation of " + el.dataset.label, paused: REDUCE_MOTION || lazy, at: REDUCE_MOTION || lazy ? 600 : 0 });
-    if (lazy) lazyObs.observe(el);
+    const still = REDUCE_MOTION || el.classList.contains("still");
+    el._ctl = CalAnim.mount(el, MOVES[el.dataset.anim], { label: "Animation of " + el.dataset.label, paused: still, at: still ? CalAnim.peak(MOVES[el.dataset.anim]) : 0 });
   });
 }
 // A YouTube search for the step. Steps like "Assisted, partial range" get the exercise name in front.
@@ -497,55 +566,71 @@ function relatedHTML(e, selfId, clickable) {
     ${alts.length ? `<ul class="alts" aria-label="Other options">${alts.map(a => `<li>${esc(a)}</li>`).join("")}</ul>` : ""}`;
 }
 
-// The card for the current level: animation, step, target in plain words, cue and video.
-function nowCardHTML(id) {
+// The training card, shared by the workout and the exercise page: what to do, today's sets, the verdict, then how to do it.
+function trainHTML(id, inWorkout) {
   const e = getEx(id), c = lvl(id), n = e.steps.length, cur = e.steps[c], nxt = e.steps[c + 1];
   const demo = demoHTML(id, c, "now-demo"), tg = parseTarget(cur[1]), plain = explainTarget(cur[1]);
+  const { now, draft } = logInfo(id), last = latestLog(id);
+  let verdict = verdictHTML(id);
+  if (verdict && !now && last) verdict = verdict.replace(/^<div class="verdict[^"]*">/, m => `${m}<small class="when">From your session ${fmtAgo(last.d)}</small>`);
+  // Being ready to move up matters before the first set, not after the last one.
+  const early = !now && !draft && isReady(id);
   return `<section class="now" aria-label="Your current level">
       <div class="now-top${demo ? " has-demo" : ""}">${demo}
         <div class="now-info"><div class="k">Level ${c + 1} of ${n}</div>
-        <div class="big">${esc(cur[0])}</div>
+        ${inWorkout ? "" : `<div class="big">${esc(cur[0])}</div>`}
         <div class="tgt">${esc(cur[1])}</div>
-        ${plain ? `<p class="plain">${esc(plain)}</p>` : ""}
-        ${cur[2] ? `<p class="cue-now">${esc(cur[2])}</p>` : ""}
-        ${videoLink(e, c)}</div>
+        ${plain ? `<p class="plain">${esc(plain)}</p>` : ""}</div>
       </div>
-      <div class="next">${nxt
-        ? `Next: <b>${esc(nxt[0])}</b>${nxt[1] ? ` (${esc(nxt[1])})` : ""}. ${tg ? `Move up after every set reaches ${fmtGoal(tg)} in two sessions in a row.` : `Move up once you can do every set with clean form.`}`
-        : `Top of this ladder. Keep progressing with more reps, a slower tempo or added weight.`}</div>
-      ${logFormHTML(id)}
+      ${early ? verdict : ""}
+      ${logFormHTML(id, inWorkout)}
+      ${early ? "" : verdict}
+      <div class="how"><div class="k">How to do it</div>
+        ${cur[2] ? `<p>${esc(cur[2])}</p>` : ""}${videoLink(e, c)}
+        <p class="note">${nxt
+        ? `Next step: ${esc(nxt[0])}${nxt[1] ? ` (${esc(nxt[1])})` : ""}. ${tg ? `Move up after every set reaches ${fmtGoal(tg)} in two sessions in a row.` : `Move up once you can do every set with clean form.`}`
+        : `Top of this ladder. Keep progressing with more reps, a slower tempo or added weight.`}</p></div>
     </section>`;
 }
 
+let exTab = "log";
+const EX_TABS = [["log", "Log"], ["steps", "Progression"], ["history", "History"]];
 function renderEx(id) {
   const e = getEx(id), ds = daysOf(id);
   setDay(ds.includes(currentDay) ? currentDay : ds[0]);
   if (openStep === null) openStep = -1;
-  const rel = relatedHTML(e, id, true);
+  let body = "";
+  if (exTab === "steps") {
+    body = `<section class="sect">
+        <h2>Progression</h2>
+        <p>Easiest first. Tap a step to see how it's done, set it as your level or change its target.</p>
+        ${ladderHTML(e, lvl(id), true, id)}
+      </section>
+      ${unlocksHTML(id)}`;
+  } else if (exTab === "history") {
+    body = chartHTML(id) + logListHTML(id) || `<div class="tip"><b>Nothing logged yet.</b> Your sessions show up here once you save one. After two on the same step, you also get a chart.</div>`;
+  } else {
+    const rel = relatedHTML(e, id, true);
+    body = `${trainHTML(id, false)}
+      ${rel ? `<section class="sect"><h2>Related</h2><p>Exercises in your plan that train the same pattern or support this one.</p>${rel}</section>` : ""}
+      <details class="manage" ${renaming ? "open" : ""}><summary>Rename or remove</summary>
+        ${renaming ? `<div class="field"><label for="nm-in">Name of this exercise</label>
+          <div class="btns"><input id="nm-in" type="text" value="${esc(e.name)}" maxlength="60" autocomplete="off"><button class="btn primary" data-savename>Save</button>${state.names[id] ? `<button class="btn ghost" data-resetname>Use the original</button>` : ""}</div></div>` : ""}
+        <div class="btns">${renaming ? "" : `<button class="btn ghost" data-rename>Rename</button>`}${ds.map(d => `<button class="btn ghost" data-remove="${d}">Remove from ${esc(dayName(d))}</button>`).join("")}</div>
+        <p class="note">A removed exercise keeps its level and log, and you can add it back any time.</p>
+      </details>`;
+  }
   app.innerHTML = `
     <button class="back" data-back>← ${esc(dayName(currentDay))}</button>
     <div class="exhead">
       ${e.focus ? `<p class="eyebrow">${esc(e.focus)}</p>` : ""}
       <h1>${esc(e.name)}</h1>
-      <div class="days">${ds.map(d => `<span class="chip" style="--c:${dayColor(d)}">${esc(dayName(d))}</span>`).join("")}${isAdded(id) ? `<span class="chip">Added by you</span>` : ""}</div>
+      ${ds.length > 1 || isAdded(id) ? `<div class="days">${ds.map(d => `<span class="chip" style="--c:${dayColor(d)}">${esc(dayName(d))}</span>`).join("")}${isAdded(id) ? `<span class="chip">Added by you</span>` : ""}</div>` : ""}
     </div>
-    ${nowCardHTML(id)}
-    ${chartHTML(id)}
-    ${logListHTML(id)}
-    <section class="sect">
-      <h2>Progression</h2>
-      <p>Easiest first. Tap a step to see how it's done, set it as your level or change its target.</p>
-      ${ladderHTML(e, lvl(id), true, id)}
-    </section>
-    ${rel ? `<section class="sect"><h2>Related</h2><p>Exercises in your plan that train the same pattern or support this one.</p>${rel}</section>` : ""}
-    ${unlocksHTML(id)}
-    <section class="manage">
-      ${renaming ? `<div class="field"><label for="nm-in">Name of this exercise</label>
-          <div class="btns"><input id="nm-in" type="text" value="${esc(e.name)}" maxlength="60" autocomplete="off"><button class="btn primary" data-savename>Save</button>${state.names[id] ? `<button class="btn ghost" data-resetname>Use the original</button>` : ""}</div></div>` : ""}
-      <div class="btns">${renaming ? "" : `<button class="btn ghost" data-rename>Rename</button>`}${ds.map(d => `<button class="btn ghost" data-remove="${d}">Remove from ${esc(dayName(d))}</button>`).join("")}</div>
-      <p class="note">A removed exercise keeps its level and log, and you can add it back any time.</p>
-    </section>`;
+    <div class="seg" role="group" aria-label="Sections">${EX_TABS.map(([k, t]) => `<button data-extab="${k}" aria-pressed="${exTab === k}">${t}</button>`).join("")}</div>
+    ${body}`;
   mountDemos(app);
+  refreshLog();
 }
 
 // ---------- workout: the whole day in one pass ----------
@@ -558,20 +643,19 @@ function renderWorkout(day, pos) {
   const list = dayList(day);
   const i = pos === "done" ? list.length : Number(pos);
   if (i >= list.length) { renderWorkoutDone(day, list); return; }
-  const id = list[i], e = getEx(id), logged = doneToday(id);
-  const nextLabel = i + 1 < list.length ? `Next: ${esc(getEx(list[i + 1]).name)}` : "Finish";
+  const id = list[i], e = getEx(id), more = i + 1 < list.length;
   app.innerHTML = `
-    <button class="back" data-back>← End workout</button>
-    <div class="wk-prog"><p class="eyebrow">${esc(dayName(day))} · ${i + 1} of ${list.length}</p>
+    <div class="wk-prog"><div class="wk-line"><button class="back" data-back>← End workout</button><span class="k">${esc(dayLabel(day))} · ${i + 1} of ${list.length}</span></div>
       <div class="wk-bar" aria-hidden="true">${list.map((x, k) => `<i class="${doneToday(x) ? "on" : ""}${k === i ? " cur" : ""}"></i>`).join("")}</div></div>
-    <div class="exhead"><h1>${esc(e.name)}</h1></div>
-    ${nowCardHTML(id)}
-    <div class="wiz-nav">
-      ${i > 0 ? `<button class="btn ghost" data-wk="${i - 1}">Back</button>` : `<span></span>`}
-      <button class="btn ${logged ? "primary" : "ghost"}" data-wk="${i + 1 < list.length ? i + 1 : "done"}">${logged ? nextLabel : i + 1 < list.length ? "Skip" : "Skip and finish"}</button>
-    </div>
-    <button class="linkbtn tap" data-go="${esc(id)}">Open the full page for ${esc(e.name)}</button>`;
+    <div class="exhead"><p class="eyebrow">${esc(e.name)}</p><h1>${esc(e.steps[lvl(id)][0])}</h1></div>
+    ${trainHTML(id, true)}
+    <button class="linkbtn tap" data-go="${esc(id)}">See all steps and history</button>
+    <div class="wkfoot"><div class="wrap">
+      <button class="btn big ghost" ${i > 0 ? `data-wk="${i - 1}"` : "disabled"}>Back</button>
+      <button class="btn big ghost" id="wk-main" data-to="${more ? i + 1 : "done"}" data-next="${more ? `Next: ${esc(getEx(list[i + 1]).name)}` : "Finish"}" data-skip="${more ? "Skip" : "Skip and finish"}">Skip</button>
+    </div></div>`;
   mountDemos(app);
+  refreshLog();
 }
 function renderWorkoutDone(day, list) {
   const done = list.filter(doneToday);
@@ -596,7 +680,8 @@ function renderWorkoutDone(day, list) {
 }
 
 // ---------- hold timer ----------
-let tm = null, timedSets = 0;
+let tm = null;
+const firstEmpty = () => { const a = setInputs(), i = a.findIndex(x => x.value === ""); return i < 0 ? a.length - 1 : i; };
 function killTimer() {
   if (!tm) return;
   clearInterval(tm.iv);
@@ -605,14 +690,13 @@ function killTimer() {
 }
 function timerIdle() {
   const box = document.getElementById("timer");
-  if (box) box.innerHTML = `<button class="btn ghost" type="button" data-timer>Time ${timedSets ? "the next set" : "a set"}</button>`;
+  if (box) box.innerHTML = `<button class="btn ghost" type="button" data-timer>Time ${setInputs().some(i => i.value !== "") ? "the next set" : "a set"}</button>`;
 }
 function startTimer() {
   const id = ctxId(), box = document.getElementById("timer");
   if (!id || !box) return;
   const tg = parseTarget(getEx(id).steps[lvl(id)][1]);
-  const inputs = document.querySelectorAll("#logform input[type=number]");
-  const setNo = Math.min(timedSets, inputs.length - 1);
+  const setNo = firstEmpty();
   killTimer();
   tm = { goal: tg ? tg.goal : 0, t0: Date.now() + 3000, hit: false, setNo, running: false };
   if (navigator.wakeLock && navigator.wakeLock.request) navigator.wakeLock.request("screen").then(l => { if (tm) tm.lock = l; else l.release(); }).catch(() => {});
@@ -646,11 +730,8 @@ function stopTimer(keep) {
   const secs = Math.max(1, Math.floor((Date.now() - tm.t0) / 1000)), setNo = tm.setNo, ran = tm.running;
   killTimer();
   if (keep && ran) {
-    const inputs = document.querySelectorAll("#logform input[type=number]");
-    if (inputs[setNo]) inputs[setNo].value = secs;
-    timedSets = setNo + 1;
-    const hint = document.getElementById("log-hint");
-    if (hint) hint.textContent = `Set ${setNo + 1}: ${secs} seconds. Tap Save when you've finished your sets.`;
+    const inp = setInputs()[setNo];
+    if (inp) { inp.value = secs; keepDraft(); }
   }
   timerIdle();
 }
@@ -695,14 +776,16 @@ function renderProgress() {
   let cells = "";
   for (let i = 0; i < 35; i++) {
     const d = shiftDate(first, i), k = m.get(d), known = k && state.plan[k];
-    cells += `<div class="cal-cell${d === t ? " now" : ""}${d > t ? " future" : ""}"${k ? ` style="--c:${known ? dayColor(k) : "var(--muted)"}"` : ""} title="${esc(fmtDate(d))}${k && known ? ": " + esc(dayName(k)) : ""}">
-      ${k ? `<span class="cal-dot">${esc(known ? dayAbbr(k) : "·")}</span>` : `<span class="cal-num">${dateOf(d).getDate()}</span>`}</div>`;
+    const cls = `cal-cell${d === t ? " now" : ""}${d > t ? " future" : ""}`, num = dateOf(d).getDate();
+    if (!k) { cells += `<div class="${cls}">${num}</div>`; continue; }
+    const count = Object.values(state.logs).filter(a => a.some(l => l.d === d)).length;
+    const tip = `${fmtDate(d)}: ${known ? dayName(k) : "Trained"}, ${plural(count, "exercise")}`;
+    cells += `<button class="${cls}" style="--c:${known ? dayColor(k) : "var(--muted)"}" data-cal="${esc(tip)}" aria-label="${esc(tip)}">${num}</button>`;
   }
   const ready = planIds().filter(isReady);
   const ups = state.ups.filter(u => u.to > u.from && getEx(u.id)).slice(-8).reverse();
   const total = m.size;
   app.innerHTML = `
-    <button class="back" data-back>← ${esc(dayName(currentDay))}</button>
     <div class="exhead"><h1>Progress</h1></div>
     <div class="stats">
       <div class="stat"><b>${thisWeek}</b><span>${thisWeek === 1 ? "day" : "days"} trained this week</span></div>
@@ -710,11 +793,11 @@ function renderProgress() {
       <div class="stat"><b>${total}</b><span>training ${total === 1 ? "day" : "days"} logged</span></div>
     </div>
     <section class="sect"><h2>Last five weeks</h2>
-      <p>${total ? "Each coloured square is a day you trained, marked with the day's short name." : "Days you train will show up here."}</p>
-      <div class="cal" role="img" aria-label="Calendar of the last five weeks">
+      <p id="cal-tip" aria-live="polite">${total ? "Coloured days are days you trained. Tap one for details." : "Days you train will show up here."}</p>
+      <div class="cal">
         ${["M", "T", "W", "T", "F", "S", "S"].map(x => `<div class="cal-head">${x}</div>`).join("")}${cells}
       </div>
-      <div class="legend">${state.days.map(d => `<span><i style="background:${dayColor(d.key)}"></i><b>${esc(dayAbbr(d.key))}</b> ${esc(withDay(d.label))}</span>`).join("")}</div>
+      <div class="legend">${state.days.map(d => `<span><i style="background:${dayColor(d.key)}"></i>${esc(withDay(d.label))}</span>`).join("")}</div>
     </section>
     <section class="sect"><h2>Ready to move up</h2>
       ${ready.length ? `<div class="related">${ready.map(id => `<button class="rel" data-go="${esc(id)}">${esc(getEx(id).name)} <small>· ${esc(getEx(id).steps[lvl(id) + 1][0])} next</small></button>`).join("")}</div>`
@@ -729,7 +812,7 @@ function renderProgress() {
 // ---------- skills ----------
 // A requirement [exercise, step, amount] is met by logging that amount in one set of the step
 // (or a harder step on the same ladder), or by moving past a step whose target is at least that amount.
-let skillPick = null, skillFocus = null, knownMet = null;
+let skillPick = null, knownMet = null;
 const skillById = id => SKILLS.find(k => k.id === id);
 function reqUnit(ex, step) { return parseTarget(getEx(ex).steps[step][1]) || { unit: "reps", per: "" }; }
 function reqText(ex, step, n) {
@@ -773,7 +856,7 @@ function updateSkillsBadge() {
   const b = document.getElementById("nav-skills");
   if (!b) return;
   const n = state.setup ? openSkills().filter(id => !state.skillsSeen.includes(id)).length : 0;
-  b.innerHTML = `Skills${n ? `<span class="badge">${n}<span class="vh"> newly unlocked</span></span>` : ""}`;
+  b.querySelector(".lb").innerHTML = `Skills${n ? `<span class="badge">${n}<span class="vh"> newly unlocked</span></span>` : ""}`;
 }
 // After a change: names any skill that just became unlocked, for the toast.
 function unlockNote() {
@@ -799,7 +882,7 @@ function unlocksHTML(id) {
 }
 
 function skillCardHTML(sk, st) {
-  const e = getEx(sk.ex), demo = demoHTML(sk.ex, sk.show, "skill-demo lazy");
+  const e = getEx(sk.ex), demo = demoHTML(sk.ex, sk.show, "skill-demo");
   const inLadder = !CATALOG[sk.ex];
   const reqs = sk.req.map((r, i) => {
     const s = st.rs[i], re = getEx(r[0]);
@@ -825,37 +908,89 @@ function skillCardHTML(sk, st) {
     : `<span class="tag">${st.rs.filter(r => r.met).length} of ${st.rs.length} done</span>`;
   return `<article class="skill ${st.kind}" id="sk-${sk.id}">
     <div class="sk-top${demo ? "" : " nodemo"}">${demo}
-      <div class="sk-info"><p class="eyebrow">${esc(sk.group)} · ${esc(sk.kit)}</p><h3>${esc(sk.name)}</h3>${tag}
+      <div class="sk-info">${tag}
         <p>${esc(sk.about)} ${esc(where)}</p></div></div>
     <ul class="reqs" aria-label="What ${esc(sk.name)} needs">${reqs}</ul>
     ${act}</article>`;
 }
 
+// One tile per skill: a still of the skill, its name, and one bar per requirement.
+function skillTileHTML(sk, st, isNew) {
+  const met = st.rs.filter(r => r.met).length;
+  const status = st.kind === "training" ? `Level ${lvl(sk.ex) + 1} of ${getEx(sk.ex).steps.length}` : st.met ? "Unlocked" : `${met} of ${st.rs.length} done`;
+  return `<button class="tile ${st.kind}" data-skillgo="${sk.id}">
+    ${isNew ? `<span class="new">New</span>` : ""}${demoHTML(sk.ex, sk.show, "tile-demo still")}
+    <span class="tile-name">${esc(sk.name)}</span>
+    <span class="tile-bars" aria-hidden="true">${st.rs.map(r => `<i class="${r.met ? "met" : ""}"><b style="width:${Math.round((r.met ? 1 : r.best ? r.p : 0) * 100)}%"></b></i>`).join("")}</span>
+    <span class="tile-st">${status}</span></button>`;
+}
 function renderSkills() {
   setDay(currentDay);
   const all = SKILLS.map(sk => ({ sk, st: skillState(sk) }));
-  const groups = [
-    ["open", "Unlocked", "You've met every requirement. Pick a day to start training it."],
-    ["close", "Getting close", "Most of the way there. Keep logging the exercises listed."],
-    ["locked", "Still locked", "Build up the exercises listed first."],
-    ["training", "You're training", "Already in your plan."]
-  ];
-  const count = k => all.filter(x => x.st.kind === k).length;
+  const groups = [["open", "Unlocked"], ["training", "You're training"], ["close", "Getting close"], ["locked", "Still locked"]];
+  const seen = state.skillsSeen.slice(), any = all.some(x => x.st.kind !== "locked");
   app.innerHTML = `
-    <button class="back" data-back>← ${esc(dayName(currentDay))}</button>
     <div class="exhead"><h1>Skills</h1></div>
-    <p class="lead">Skills you can start once the basics are strong enough. A requirement counts when you log that amount in one set, on that step or a harder one.</p>
-    <p class="note">${count("open") || count("close") || count("training")
-      ? `${count("open")} unlocked · ${count("close")} getting close · ${count("locked")} locked · ${count("training")} in your plan.`
-      : "Nothing is unlocked yet, which is normal at the start. Think of this as your roadmap: each card shows what to build first, and Calgoal tells you the moment one unlocks."} The amounts are guidelines, so trust how your joints feel too.</p>
-    ${groups.map(([k, title, text]) => {
+    <p class="lead">${any ? "Tap a skill to see what it needs and how close you are." : "Nothing is unlocked yet, which is normal at the start. This is your roadmap: tap a skill to see what to build first."}</p>
+    ${groups.map(([k, title]) => {
       const list = all.filter(x => x.st.kind === k).sort((a, b) => b.st.p - a.st.p);
-      return list.length ? `<section class="sect"><h2>${title}</h2><p>${text}</p><div class="skills">${list.map(x => skillCardHTML(x.sk, x.st)).join("")}</div></section>` : "";
+      return list.length ? `<section class="sect"><h2>${title}</h2><div class="tiles">${list.map(x => skillTileHTML(x.sk, x.st, k === "open" && !seen.includes(x.sk.id))).join("")}</div></section>` : "";
     }).join("")}`;
   mountDemos(app);
   const open = all.filter(x => x.st.kind === "open").map(x => x.sk.id);
-  if (open.some(id => !state.skillsSeen.includes(id))) { state.skillsSeen = uniq(state.skillsSeen.concat(open)); persist(); }
-  updateSkillsBadge();
+  if (open.some(id => !seen.includes(id))) { state.skillsSeen = uniq(seen.concat(open)); persist(); }
+}
+function renderSkill(id) {
+  setDay(currentDay);
+  const sk = skillById(id);
+  app.innerHTML = `
+    <button class="back" data-skills>← Skills</button>
+    <div class="exhead"><p class="eyebrow">${esc(sk.group)} · ${esc(sk.kit)}</p><h1>${esc(sk.name)}</h1></div>
+    ${skillCardHTML(sk, skillState(sk))}
+    <p class="note">A requirement counts when you log that amount in one set, on that step or a harder one. The amounts are guidelines, so trust how your joints feel too.</p>`;
+  mountDemos(app);
+}
+
+// ---------- level-up moment ----------
+let celeReturn = null;
+function closeCelebration() {
+  const el = document.getElementById("cele");
+  if (!el) return;
+  el.remove();
+  document.body.classList.remove("has-cele");
+  if (celeReturn && document.contains(celeReturn)) celeReturn.focus();
+  celeReturn = null;
+}
+// Shown when the person moves up a step they earned (not when they set a level by hand).
+function celebrate(id, from, sessions, note) {
+  closeCelebration();
+  const e = getEx(id), to = lvl(id), s = e.steps[to], plain = explainTarget(s[1]);
+  const el = document.createElement("div");
+  el.id = "cele"; el.className = "cele";
+  el.setAttribute("role", "dialog"); el.setAttribute("aria-modal", "true"); el.setAttribute("aria-labelledby", "cele-h");
+  el.innerHTML = `<div class="cele-in">
+    <p class="cele-k">Level up</p>
+    <div class="cele-mid"><div class="cele-rungs" aria-hidden="true">${e.steps.map((_, i) => `<i class="${i < to ? "on" : i === to ? "on top" : ""}" style="--i:${i}"></i>`).join("")}</div>${demoHTML(id, to, "cele-demo")}</div>
+    <h2 id="cele-h">${esc(s[0])}</h2>
+    <p>Level ${to + 1} of ${e.steps.length} on ${esc(e.name)}.${sessions > 1 ? ` You earned it with ${sessions} sessions of ${esc(e.steps[from][0])}.` : ""}</p>
+    ${plain ? `<p class="cele-new"><b>New target</b>${esc(plain)}</p>` : ""}
+    ${note ? `<p class="cele-new"><b>And there's more</b>${esc(note)}</p>` : ""}
+    <button class="btn big good" data-celeclose>Let's go</button></div>`;
+  celeReturn = document.activeElement;
+  document.body.append(el);
+  document.body.classList.add("has-cele");
+  mountDemos(el);
+  el.querySelector("[data-celeclose]").focus();
+  el.addEventListener("click", ev => { if (ev.target === el || ev.target.closest("[data-celeclose]")) closeCelebration(); });
+  el.addEventListener("keydown", ev => { if (ev.key === "Escape") closeCelebration(); if (ev.key === "Tab") ev.preventDefault(); });
+  if (navigator.vibrate) navigator.vibrate([60, 60, 60, 60, 180]);
+}
+function levelUp(id, n) {
+  const from = lvl(id), sessions = stepLogs(id, from).length;
+  setLevel(id, n);
+  const note = unlockNote();
+  rerender();
+  celebrate(id, from, sessions, note);
 }
 
 // ---------- add exercise ----------
@@ -1349,15 +1484,30 @@ function ctxId() {
   return wk ? dayList(wk[1])[Number(wk[2])] || null : null;
 }
 
+let lastCtx = null;
 function route(fromNav = true) {
   killTimer();
-  if (lazyObs) lazyObs.disconnect();
+  if (fromNav) {
+    closeCelebration();
+    // Moving on from an exercise saves what was typed there; so does a new day.
+    const ctx = ctxId(), left = lastCtx && lastCtx !== ctx ? lastCtx : null;
+    let saved = null;
+    for (const id of Object.keys(state.drafts)) if (id === left || state.drafts[id].d !== today()) {
+      const vals = commitDraft(id);
+      if (vals && id === left) {
+        const e = getEx(id), tg = parseTarget((e.steps[lvl(id)] || [])[1]);
+        saved = `Saved ${vals.join(" · ")}${tg && tg.unit === "s" ? "s" : ""} for ${e.name}`;
+      }
+    }
+    lastCtx = ctx;
+    if (saved) toast(withNote(saved, unlockNote()));
+  }
   const h = location.hash.slice(1);
   const inSetup = h === "setup" || h.startsWith("setup-");
   // Until setup is finished, every address leads to it (except restoring a backup).
   if (!state.setup && !inSetup && h !== "backup") { location.replace("#setup"); return; }
   document.body.classList.toggle("in-setup", inSetup || !state.setup);
-  if (fromNav) { editTarget = -1; renaming = false; timedSets = 0; }
+  if (fromNav) { editTarget = -1; renaming = false; exTab = "log"; if (!h.startsWith("skill-")) skillPick = null; }
   if (inSetup) { add = null; renderSetup(h); }
   else if (h === "add") { if (fromNav || !add) renderAdd(); }
   else {
@@ -1366,20 +1516,22 @@ function route(fromNav = true) {
     if (h === "backup") renderBackup();
     else if (h === "progress") renderProgress();
     else if (h === "skills") renderSkills();
+    else if (h.startsWith("skill-") && skillById(h.slice(6))) renderSkill(h.slice(6));
     else if (h === "newday") { if (fromNav) nd = null; renderNewDay(); }
     else if (wk && state.plan[wk[1]]) renderWorkout(wk[1], wk[2]);
     else if (h.startsWith("ex-") && getEx(h.slice(3)) && daysOf(h.slice(3)).length) renderEx(h.slice(3));
     else renderDay(state.plan[h] ? h : currentDay);
   }
-  const at = document.querySelector(".addtab"); if (at) at.setAttribute("aria-current", String(h === "newday"));
-  document.querySelectorAll(".navbtn").forEach(b => b.setAttribute("aria-current", b.id === "nav-" + h ? "page" : "false"));
+  // Which chrome to show: day tabs only on a day, no bottom navigation during a workout or setup.
+  const view = inSetup || !state.setup ? "setup" : /^workout-[a-z0-9]+-\d+$/.test(h) && document.getElementById("wk-main") ? "workout"
+    : document.querySelector(".dayhead") ? "day" : "page";
+  document.body.dataset.view = view;
+  const tab = h === "progress" ? "progress" : h === "skills" || h.startsWith("skill-") ? "skills" : "train";
+  document.querySelectorAll(".bnav button").forEach(b => { if (b.id === "nav-" + tab) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); });
   updateSkillsBadge();
+  // A field that was removed while focused never reports losing focus.
+  if (!isTyping(document.activeElement)) { clearTimeout(typingT); typingT = setTimeout(() => document.body.classList.remove("typing"), 350); }
   if (fromNav) window.scrollTo(0, 0);
-  if (h === "skills" && skillFocus) {
-    const card = document.getElementById("sk-" + skillFocus);
-    skillFocus = null;
-    if (card) { card.scrollIntoView({ block: "start" }); card.classList.add("flash"); setTimeout(() => card.classList.remove("flash"), 1600); }
-  }
 }
 const rerender = () => route(false);
 
@@ -1389,8 +1541,15 @@ document.querySelector(".tabs").addEventListener("click", ev => {
   currentDay = t.dataset.day;
   if (location.hash === "#" + t.dataset.day) route(); else location.hash = t.dataset.day;
 });
-document.getElementById("nav-progress").addEventListener("click", () => { location.hash = "progress"; });
-document.getElementById("nav-skills").addEventListener("click", () => { location.hash = "skills"; });
+for (const [btn, to] of [["nav-train", () => currentDay], ["nav-skills", () => "skills"], ["nav-progress", () => "progress"]]) {
+  document.getElementById(btn).addEventListener("click", () => { const h = to(); if (location.hash === "#" + h) window.scrollTo(0, 0); else location.hash = h; });
+}
+// The bottom bars step aside while the keyboard is open for text.
+const isTyping = el => !!el && el.matches && el.matches("textarea, input:not([type=checkbox]):not([type=file])");
+// They come back a moment late, or they'd slide under a finger that is tapping Save.
+let typingT = 0;
+document.addEventListener("focusin", ev => { if (isTyping(ev.target)) { clearTimeout(typingT); document.body.classList.add("typing"); } });
+document.addEventListener("focusout", () => { clearTimeout(typingT); typingT = setTimeout(() => document.body.classList.remove("typing"), 350); });
 
 app.addEventListener("mousedown", ev => { if (ev.target.closest("[data-opt]")) ev.preventDefault(); });
 app.addEventListener("click", async ev => {
@@ -1399,13 +1558,26 @@ app.addEventListener("click", async ev => {
   let el;
 
   if ((el = hit("[data-opt]"))) { pickOption(Number(el.dataset.opt)); return; }
-  if ((el = hit(".demo"))) { if (REDUCE_MOTION && el._ctl) { if (el._ctl.playing) el._ctl.stop(); else el._ctl.play(); } return; }
+  if ((el = hit(".demo[role=button]")) && el._ctl) { if (el._ctl.playing) el._ctl.stop(); else el._ctl.play(); return; }
   if ((el = hit("[data-tip]"))) {
     document.querySelectorAll(".c-group.sel").forEach(g => g.classList.remove("sel"));
     el.classList.add("sel");
     const tip = document.getElementById("chart-tip"); if (tip) tip.textContent = el.dataset.tip;
     return;
   }
+
+  if ((el = hit("[data-cal]"))) { document.getElementById("cal-tip").textContent = el.dataset.cal; return; }
+  if ((el = hit("[data-extab]"))) { exTab = el.dataset.extab; editTarget = -1; renaming = false; rerender(); return; }
+
+  // logging
+  if ((el = hit("[data-inc]"))) {
+    const { tg } = logInfo(ctxId()), inp = setInputs()[Number(el.dataset.i)], by = tg && tg.unit === "s" ? 5 : 1;
+    // The first tap on an empty set starts from last time's number, or the low end of the target.
+    inp.value = inp.value !== "" ? cleanNum(Number(inp.value) + by * Number(el.dataset.inc)) : inp.placeholder || (tg ? tg.lo : 1);
+    keepDraft(); return;
+  }
+  if (hit("[data-same]")) { setInputs().forEach(i => { i.value = i.placeholder; }); keepDraft(); return; }
+  if ((el = hit("#wk-main"))) { if (el.dataset.mode === "save") submitLog(); else location.hash = `workout-${currentDay}-${el.dataset.to}`; return; }
 
   // timer
   if (hit("[data-timer]")) { startTimer(); return; }
@@ -1414,16 +1586,15 @@ app.addEventListener("click", async ev => {
 
   // levels, log entries, steps
   if ((el = hit("[data-level]"))) {
-    const id = ctxId(), n = Number(el.dataset.level), up = n > lvl(id);
-    setLevel(id, n); openStep = -1; editTarget = -1; timedSets = 0;
-    toast(withNote(`${up ? "Moved up to" : "Now on"} ${getEx(id).steps[n][0]}`, unlockNote()));
+    const id = ctxId(), n = Number(el.dataset.level);
+    openStep = -1; editTarget = -1; exTab = "log";
+    if (n > lvl(id)) { levelUp(id, n); window.scrollTo(0, 0); return; }
+    setLevel(id, n);
+    toast(withNote(`Now on ${getEx(id).steps[n][0]}`, unlockNote()));
     rerender(); return;
   }
   if ((el = hit("[data-levelfor]"))) {
-    const id = el.dataset.levelfor;
-    setLevel(id, lvl(id) + 1);
-    toast(withNote(`Moved up to ${getEx(id).steps[lvl(id)][0]}`, unlockNote()));
-    rerender(); return;
+    levelUp(el.dataset.levelfor, lvl(el.dataset.levelfor) + 1); return;
   }
   if ((el = hit("[data-dellog]"))) {
     const id = ctxId();
@@ -1470,7 +1641,8 @@ app.addEventListener("click", async ev => {
   if (hit("[data-snooze]")) { state.snooze = shiftDate(today(), 7); persist(); rerender(); return; }
 
   // skills
-  if ((el = hit("[data-skillgo]"))) { skillFocus = el.dataset.skillgo; location.hash = "skills"; return; }
+  if ((el = hit("[data-skillgo]"))) { location.hash = "skill-" + el.dataset.skillgo; return; }
+  if (hit("[data-skills]")) { location.hash = "skills"; return; }
   if ((el = hit("[data-skillpick]"))) { skillPick = el.dataset.skillpick; rerender(); return; }
   if ((el = hit("[data-skillstart]"))) {
     const sk = skillById(el.dataset.skillstart);
@@ -1661,18 +1833,7 @@ app.addEventListener("click", async ev => {
 app.addEventListener("submit", ev => {
   if (ev.target.id !== "logform") return;
   ev.preventDefault();
-  const id = ctxId();
-  if (!id || !getEx(id)) return;
-  const vals = [...ev.target.querySelectorAll("input[type=number]")]
-    .filter(i => i.value.trim() !== "")
-    .map(i => Math.max(0, Math.min(9999, Math.round(Number(i.value) || 0))));
-  if (!vals.length) { ev.target.querySelector("input").focus(); return; }
-  killTimer(); timedSets = 0;
-  saveLog(id, vals);
-  if (document.activeElement) document.activeElement.blur();
-  rerender();
-  const note = unlockNote();
-  if (note) toast(note);
+  submitLog();
 });
 
 // Setup screens: ticking an exercise, choosing its level, naming a day.
@@ -1697,6 +1858,7 @@ app.addEventListener("change", ev => {
   }
 });
 app.addEventListener("input", ev => {
+  if (ev.target.closest("#logform")) { keepDraft(); return; }
   if (nd && ev.target.id === "nd-name") {
     nd.name = ev.target.value; nd.touched = true;
     const b = document.getElementById("nd-save"); if (b) b.textContent = "Add " + withDay(nd.name.trim() || "this");
@@ -1706,6 +1868,12 @@ app.addEventListener("input", ev => {
 });
 app.addEventListener("keydown", ev => {
   if (ev.key !== "Enter") return;
+  if (ev.target.matches("#logform input")) {
+    ev.preventDefault();
+    const a = setInputs(), next = a[a.indexOf(ev.target) + 1];
+    if (next) next.focus(); else submitLog();
+    return;
+  }
   if (ev.target.id === "tg-in") { ev.preventDefault(); const b = app.querySelector("[data-savetarget]"); if (b) b.click(); }
   if (ev.target.id === "nd-name") { ev.preventDefault(); ev.target.blur(); }
   if (ev.target.id === "nm-in") { ev.preventDefault(); const b = app.querySelector("[data-savename]"); if (b) b.click(); }
