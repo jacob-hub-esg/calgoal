@@ -406,8 +406,24 @@ body[data-view="workout"] main.wrap { gap: 16px; }
 
 /* Calendar cells */
 .cal-cell { appearance: none; aspect-ratio: 1; border-radius: 8px; background: var(--surface); border: 1.5px solid transparent; padding: 0; display: grid; place-items: center; font-family: var(--mono); font-size: .82rem; color: var(--muted); }
-button.cal-cell { background: var(--c); color: var(--on-day); font-weight: 500; cursor: pointer; }
+button.cal-cell { cursor: pointer; }
+.cal-cell.on { background: var(--c); color: var(--on-day); font-weight: 500; }
 .cal-cell.now { border-color: var(--ink); }
+
+/* A past day */
+.daypick button { appearance: none; min-height: 44px; padding: 7px 16px; border-radius: 999px; border: 1.5px solid var(--line); background: none; font: inherit; font-weight: 600; color: var(--muted); cursor: pointer; }
+.daypick button[aria-pressed="true"] { color: var(--c); border-color: var(--c); background: color-mix(in srgb, var(--c) 10%, transparent); }
+#past { display: grid; gap: 22px; }
+.bdlist { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+.bdlist li { padding: 14px 0; border-bottom: 1px solid var(--line); display: grid; gap: 8px; }
+.bd-head b { display: block; font-weight: 600; font-size: 1.05rem; }
+.bd-head span { font-size: .88rem; color: var(--muted); }
+.bd-sets { display: grid; grid-template-columns: repeat(var(--cols, 3), minmax(0, 1fr)); gap: 8px; max-width: 420px; }
+.bd-sets input { width: 100%; min-height: 48px; padding: 4px; text-align: center; font-family: var(--display); font-weight: 700; font-size: 1.6rem; line-height: 1; border-radius: 8px; border: 1.5px solid var(--line); background: var(--surface); color: var(--ink); appearance: textfield; -moz-appearance: textfield; }
+.bd-sets input::-webkit-inner-spin-button, .bd-sets input::-webkit-outer-spin-button { appearance: none; margin: 0; }
+.bd-sets input::placeholder { color: var(--muted); opacity: .55; }
+.bd-sets input:focus { border-color: var(--day); outline: none; }
+.has .bd-sets input { border-color: color-mix(in srgb, var(--day) 60%, var(--line)); }
 
 /* Skills: tiles, then one page per skill */
 .tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }

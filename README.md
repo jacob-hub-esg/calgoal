@@ -21,7 +21,7 @@ No account, no ads, no tracking. It works offline, and everything you log stays 
 - **A move-up coach.** Log your sets. Once every set hits the target in two sessions in a row, Calgoal tells you you're ready for the next step. If a step is too hard, it suggests dropping back.
 - **Skills to unlock.** 15 skills, including the muscle-up, front lever, handstand, planche and pistol squat. Each shows what it needs, for example 15 chest-to-bar pull-ups, and how close you are.
 - **Workout mode.** Walks you through the day one exercise at a time, with last session's numbers as a guide and a timer for holds. Every set is kept as you type it.
-- **Progress.** A chart for each exercise, a training calendar, weekly streaks and a history of level-ups.
+- **Progress.** A chart for each exercise, a training calendar, weekly streaks and a history of level-ups. Missed logging a workout? Tap the day in the calendar and add it.
 - **Your plan, your way.** Starts with Push, Pull and Legs. Add days like Abs or Back from templates, browse the library by body part, reorder, rename and change targets.
 - **Beginner friendly.** Setup asks about your experience and equipment (just the floor, a pull-up bar, or a park) and builds a short starter plan to match.
 

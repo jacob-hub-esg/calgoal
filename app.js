@@ -259,7 +259,8 @@ function saveLog(id, vals, step = lvl(id), d = today()) {
     list.splice(i, 0, { d, step, sets: vals });
   }
   state.logs[id] = list.slice(-LOG_CAP);
-  delete state.drafts[id];
+  // Logging an earlier day must not touch what's being typed today.
+  if (state.drafts[id] && state.drafts[id].d === d) delete state.drafts[id];
   persist();
 }
 // Typed numbers are kept as a draft from the first keystroke. A draft turns into a log entry when it's
@@ -777,10 +778,11 @@ function renderProgress() {
   for (let i = 0; i < 35; i++) {
     const d = shiftDate(first, i), k = m.get(d), known = k && state.plan[k];
     const cls = `cal-cell${d === t ? " now" : ""}${d > t ? " future" : ""}`, num = dateOf(d).getDate();
-    if (!k) { cells += `<div class="${cls}">${num}</div>`; continue; }
+    if (d > t) { cells += `<div class="${cls}">${num}</div>`; continue; }
+    if (!k) { cells += `<button class="${cls}" data-date="${d}" aria-label="${esc(fmtDate(d))}: nothing logged">${num}</button>`; continue; }
     const count = Object.values(state.logs).filter(a => a.some(l => l.d === d)).length;
     const tip = `${fmtDate(d)}: ${known ? dayName(k) : "Trained"}, ${plural(count, "exercise")}`;
-    cells += `<button class="${cls}" style="--c:${known ? dayColor(k) : "var(--muted)"}" data-cal="${esc(tip)}" aria-label="${esc(tip)}">${num}</button>`;
+    cells += `<button class="${cls} on" style="--c:${known ? dayColor(k) : "var(--muted)"}" data-date="${d}" aria-label="${esc(tip)}">${num}</button>`;
   }
   const ready = planIds().filter(isReady);
   const ups = state.ups.filter(u => u.to > u.from && getEx(u.id)).slice(-8).reverse();
@@ -793,7 +795,7 @@ function renderProgress() {
       <div class="stat"><b>${total}</b><span>training ${total === 1 ? "day" : "days"} logged</span></div>
     </div>
     <section class="sect"><h2>Last five weeks</h2>
-      <p id="cal-tip" aria-live="polite">${total ? "Coloured days are days you trained. Tap one for details." : "Days you train will show up here."}</p>
+      <p>${total ? "Coloured days are days you trained. " : ""}Tap a day to see or add a workout.</p>
       <div class="cal">
         ${["M", "T", "W", "T", "F", "S", "S"].map(x => `<div class="cal-head">${x}</div>`).join("")}${cells}
       </div>
@@ -807,6 +809,64 @@ function renderProgress() {
       ${ups.length ? `<ul class="loglist">${ups.map(u => { const e = getEx(u.id); return `<li class="up"><span class="dt">${esc(fmtDate(u.d))}</span><span class="what">${esc(e.name)}<small>${esc(e.steps[u.from] ? e.steps[u.from][0] : "")} → ${esc(e.steps[u.to] ? e.steps[u.to][0] : "")}</small></span></li>`; }).join("")}</ul>`
         : `<p>When you move up a step, it's recorded here.</p>`}
     </section>`;
+}
+
+// ---------- a past day: see it, fix it, or log a workout that was missed ----------
+let past = null;   // { date, day }
+// The step the person was on at the end of a past date, worked back from the recorded level changes.
+function stepOn(id, date) {
+  let step = lvl(id);
+  for (const u of state.ups.slice().reverse()) if (u.id === id && u.d > date) step = u.from;
+  return baseEx(id).steps[step] ? step : lvl(id);
+}
+const loggedOn = (id, date) => (state.logs[id] || []).find(l => l.d === date) || null;
+const pastInputs = id => [...document.querySelectorAll("#past input")].filter(i => i.dataset.bd === id);
+function renderPast(date) {
+  if (!past || past.date !== date) {
+    const k = trainedDates().get(date);
+    if (k && state.plan[k]) past = { date, day: k };
+    else {
+      // Nothing logged: guess the day that came next in the rotation at that point.
+      const before = [...trainedDates()].filter(([d, x]) => d < date && state.plan[x]).sort().pop(), keys = dayKeys();
+      past = { date, day: before ? keys[(keys.indexOf(before[1]) + 1) % keys.length] : keys[0] };
+    }
+  }
+  if (!state.plan[past.day]) past.day = dayKeys()[0];
+  paint(past.day);
+  const list = dayList(past.day), extra = Object.keys(state.logs).filter(id => getEx(id) && !list.includes(id) && loggedOn(id, date));
+  const row = id => {
+    const e = getEx(id), log = loggedOn(id, date), step = log ? log.step : stepOn(id, date), s = e.steps[step] || e.steps[lvl(id)], tg = parseTarget(s[1]);
+    const prev = (state.logs[id] || []).filter(l => l.d < date && l.step === step).pop();
+    const n = Math.min(6, Math.max(tg ? tg.sets : 3, log ? log.sets.length : 0, prev ? prev.sets.length : 0));
+    return `<li class="${log ? "has" : ""}" data-bdrow="${esc(id)}" data-step-at="${step}"><div class="bd-head"><b>${esc(e.name)}</b><span>${esc(s[0])}${s[1] ? ` · ${esc(s[1])}` : ""}</span></div>
+      <div class="bd-sets" style="--cols:${Math.max(n, 3)}">${Array.from({ length: n }, (_, i) => `<input type="number" inputmode="numeric" enterkeyhint="next" min="0" max="9999" data-bd="${esc(id)}" aria-label="${esc(e.name)}, set ${i + 1}, ${tg && tg.unit === "s" ? "seconds" : "reps"}" value="${log && log.sets[i] != null ? log.sets[i] : ""}" placeholder="${prev && prev.sets[i] != null ? prev.sets[i] : ""}">`).join("")}</div>
+      ${prev ? `<button class="linkbtn tap" data-bdsame="${esc(id)}" ${log ? "hidden" : ""}>Same as ${esc(fmtDate(prev.d))}</button>` : ""}</li>`;
+  };
+  const long = dateOf(date).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" });
+  app.innerHTML = `
+    <button class="back" data-progress>← Progress</button>
+    <div class="exhead"><h1>${esc(long)}</h1></div>
+    <p class="lead">Type the reps or seconds for each set you did. Leave the rest empty. It's saved as you type.</p>
+    <div class="daypick" role="group" aria-label="Which day did you train?">${state.days.map(d => `<button data-bdday="${d.key}" style="--c:${dayColor(d.key)}" aria-pressed="${d.key === past.day}">${esc(d.label)}</button>`).join("")}</div>
+    <div id="past">
+      ${list.length ? `<ul class="bdlist">${list.map(row).join("")}</ul>` : `<div class="tip">There are no exercises on ${esc(dayName(past.day))} yet.</div>`}
+      ${extra.length ? `<section class="sect"><h2>Also logged that day</h2><ul class="bdlist">${extra.map(row).join("")}</ul></section>` : ""}
+    </div>
+    <p class="note">Grey numbers are from the session before. To remove an exercise from this day, clear its numbers.</p>
+    <button class="btn primary big wide" data-progress>Done</button>`;
+}
+// Every keystroke goes straight into that day's log; an emptied exercise is taken off it.
+function keepPast(id) {
+  const row = document.querySelector(`[data-bdrow="${id}"]`), vals = pastInputs(id).filter(i => i.value.trim() !== "").map(i => cleanNum(i.value));
+  if (vals.length) saveLog(id, vals, Number(row.dataset.stepAt), past.date);
+  else {
+    const left = (state.logs[id] || []).filter(l => !(l.d === past.date && l.step === Number(row.dataset.stepAt)));
+    if (left.length) state.logs[id] = left; else delete state.logs[id];
+    persist();
+  }
+  row.classList.toggle("has", vals.length > 0);
+  const same = row.querySelector("[data-bdsame]"); if (same) same.hidden = vals.length > 0;
+  past.changed = true;
 }
 
 // ---------- skills ----------
@@ -1500,6 +1560,10 @@ function route(fromNav = true) {
       }
     }
     lastCtx = ctx;
+    if (past && location.hash !== "#date-" + past.date) {
+      if (past.changed) { const n = Object.keys(state.logs).filter(id => loggedOn(id, past.date)).length; saved = `${fmtDate(past.date)}: ${plural(n, "exercise")} logged`; }
+      past = null;
+    }
     if (saved) toast(withNote(saved, unlockNote()));
   }
   const h = location.hash.slice(1);
@@ -1515,6 +1579,7 @@ function route(fromNav = true) {
     const wk = h.match(/^workout-([a-z0-9]+)-(\d+|done)$/);
     if (h === "backup") renderBackup();
     else if (h === "progress") renderProgress();
+    else if (/^date-/.test(h) && isDate(h.slice(5)) && h.slice(5) < today()) renderPast(h.slice(5));
     else if (h === "skills") renderSkills();
     else if (h.startsWith("skill-") && skillById(h.slice(6))) renderSkill(h.slice(6));
     else if (h === "newday") { if (fromNav) nd = null; renderNewDay(); }
@@ -1526,7 +1591,7 @@ function route(fromNav = true) {
   const view = inSetup || !state.setup ? "setup" : /^workout-[a-z0-9]+-\d+$/.test(h) && document.getElementById("wk-main") ? "workout"
     : document.querySelector(".dayhead") ? "day" : "page";
   document.body.dataset.view = view;
-  const tab = h === "progress" ? "progress" : h === "skills" || h.startsWith("skill-") ? "skills" : "train";
+  const tab = h === "progress" || h.startsWith("date-") ? "progress" : h === "skills" || h.startsWith("skill-") ? "skills" : "train";
   document.querySelectorAll(".bnav button").forEach(b => { if (b.id === "nav-" + tab) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); });
   updateSkillsBadge();
   // A field that was removed while focused never reports losing focus.
@@ -1566,7 +1631,12 @@ app.addEventListener("click", async ev => {
     return;
   }
 
-  if ((el = hit("[data-cal]"))) { document.getElementById("cal-tip").textContent = el.dataset.cal; return; }
+  if ((el = hit("[data-date]"))) { const d = el.dataset.date; location.hash = d === today() ? suggestDay() : "date-" + d; return; }
+  if ((el = hit("[data-bdday]"))) { past.day = el.dataset.bdday; rerender(); return; }
+  if ((el = hit("[data-bdsame]"))) {
+    pastInputs(el.dataset.bdsame).forEach(i => { i.value = i.placeholder; });
+    keepPast(el.dataset.bdsame); return;
+  }
   if ((el = hit("[data-extab]"))) { exTab = el.dataset.extab; editTarget = -1; renaming = false; rerender(); return; }
 
   // logging
@@ -1859,6 +1929,7 @@ app.addEventListener("change", ev => {
 });
 app.addEventListener("input", ev => {
   if (ev.target.closest("#logform")) { keepDraft(); return; }
+  if (ev.target.matches("[data-bd]")) { keepPast(ev.target.dataset.bd); return; }
   if (nd && ev.target.id === "nd-name") {
     nd.name = ev.target.value; nd.touched = true;
     const b = document.getElementById("nd-save"); if (b) b.textContent = "Add " + withDay(nd.name.trim() || "this");
@@ -1868,6 +1939,12 @@ app.addEventListener("input", ev => {
 });
 app.addEventListener("keydown", ev => {
   if (ev.key !== "Enter") return;
+  if (ev.target.matches("[data-bd]")) {
+    ev.preventDefault();
+    const a = [...document.querySelectorAll("#past input")], next = a[a.indexOf(ev.target) + 1];
+    if (next) next.focus(); else ev.target.blur();
+    return;
+  }
   if (ev.target.matches("#logform input")) {
     ev.preventDefault();
     const a = setInputs(), next = a[a.indexOf(ev.target) + 1];
